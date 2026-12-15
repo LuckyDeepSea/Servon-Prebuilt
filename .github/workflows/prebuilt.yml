@@ -154,7 +154,10 @@ jobs:
           name: plan
           path: plan
       - name: 检查规划文件
-        run: ls -R plan && test -f plan/plan.json
+        run: |
+          echo "工作区：$GITHUB_WORKSPACE"
+          ls -R "$GITHUB_WORKSPACE/plan"
+          test -f "$GITHUB_WORKSPACE/plan/plan.json"
       - name: 安装流水线依赖
         working-directory: packaging
         run: npm install
@@ -167,7 +170,7 @@ jobs:
             --os ${{ matrix.target_os }} \
             --arch ${{ matrix.arch }} \
             --out dist \
-            --plan plan \
+            --plan "${{ github.workspace }}/plan" \
             --base-url ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
       - uses: actions/upload-artifact@v7
         with:
