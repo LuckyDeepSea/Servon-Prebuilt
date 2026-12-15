@@ -176,7 +176,8 @@ const entry = (manifest.versions ?? []).find((item) => item.version === version)
 let planEntry = null;
 if (typeof args.plan === 'string') {
   const candidates = [args.plan, join(args.plan, 'plan.json'), join(args.plan, 'dist/plan.json')];
-  const planFile = candidates.find((candidate) => existsSync(candidate));
+  // 注意必须判断是文件：目录也会让 existsSync 返回 true
+  const planFile = candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
   if (!planFile) {
     throw new Error(`--plan 指定的规划文件不存在：${args.plan}（已尝试 ${candidates.join('、')}）`);
   }
