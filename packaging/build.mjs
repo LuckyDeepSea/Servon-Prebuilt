@@ -389,6 +389,26 @@ if (!dryRun) {
   }
 }
 
+// 冒烟检查：产物能否在本机跑起来（只告警不中断——目标机器环境可能不同）
+if (!dryRun) {
+  const roles = { ...(manifest.bin ?? {}), ...(platform.bin ?? {}) };
+  for (const [role, relative] of Object.entries(roles)) {
+    const binPath = join(prefix, relative);
+    if (!existsSync(binPath)) continue;
+    let output = '';
+    for (const flag of ['--version', '-v', '-V']) {
+      const probe = spawnSync(binPath, [flag], { encoding: 'utf8', timeout: 15000 });
+      output = `${probe.stdout ?? ''}${probe.stderr ?? ''}`.trim();
+      if (output) break;
+    }
+    if (output) {
+      console.log(`    ✓ ${role}: ${output.split('\n')[0].slice(0, 80)}`);
+    } else {
+      console.warn(`    ⚠ ${role}（${relative}）没有输出任何版本信息，可能缺少运行时库`);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- 5. 打包 + sha256
 
 const artifactName = `${service}-${version}-${PLATFORM.os}-${ARCH}.${PLATFORM.archive}`;

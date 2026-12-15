@@ -58,6 +58,7 @@ on:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       empty: ${{ steps.plan.outputs.empty }}
@@ -89,7 +90,14 @@ jobs:
           if [ -n "${{ github.event.inputs.services }}" ]; then
             ARGS="$ARGS --services ${{ github.event.inputs.services }}"
           fi
-          if [ -f dist/index.json ]; then ARGS="$ARGS --index dist/index.json"; fi
+          # 注意：本步骤在 packaging/ 下运行，而上面的索引下载在仓库根，必须用绝对路径
+          INDEX="$GITHUB_WORKSPACE/dist/index.json"
+          if [ -f "$INDEX" ]; then
+            ARGS="$ARGS --index $INDEX"
+            echo "已发布索引：$INDEX"
+          else
+            echo "未找到已发布索引，本轮不跳过任何版本"
+          fi
           MATRIX=$(node plan.mjs $ARGS 2>plan.log)
           cat plan.log
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
@@ -115,6 +123,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     # macOS arm64 runner 在部分账号/区域不可用：不阻断整轮，其余平台照常发布。
     # Servon 端已支持「产物未覆盖的平台回落到源码构建」，不会变成不可用。
     continue-on-error: ${{ matrix.target_os == 'darwin' && matrix.arch == 'arm64' }}
@@ -183,6 +192,7 @@ jobs:
     # 部分构建失败也要把成功的产物发出去（否则一次失败会让整轮白跑）
     if: ${{ !cancelled() && needs.plan.outputs.empty != 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
