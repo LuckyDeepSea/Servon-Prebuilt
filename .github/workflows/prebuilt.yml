@@ -119,10 +119,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
-      # Homebrew 提速：自动更新实测能占掉一半安装时间；注意这些变量必须带值（=1）
-      HOMEBREW_NO_AUTO_UPDATE: '1'
+      # 只保留不影响「依赖新鲜度」的开关：
+      # 不关自动更新（要始终用最新依赖），也不关依赖升级检查。
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
       HOMEBREW_NO_ENV_HINTS: '1'
       HOMEBREW_NO_ANALYTICS: '1'
     steps:
@@ -133,10 +132,8 @@ jobs:
       - name: 安装构建依赖（Linux）
         if: runner.os == 'Linux'
         run: |
-          # apt-get update 不能省（镜像里的包索引会过期，跳过会 404）；
-          # 但可以：安静更新 + 不装推荐包（构建只需要头文件与库）
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential patchelf file pkg-config flex bison \
+          sudo apt-get update
+          sudo apt-get install -y build-essential patchelf file pkg-config flex bison \
             libpcre2-dev zlib1g-dev libssl-dev libxml2-dev libcurl4-openssl-dev \
             libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev \
             libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
@@ -162,9 +159,12 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           # 缓存命中时这些公式已就位，brew install 会直接跳过
-          brew install pkg-config pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
+          FORMULAS="pkg-config pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
             libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp libiconv \
-            apr apr-util || true
+            apr apr-util"
+          brew install $FORMULAS || true
+          # 缓存恢复的 Cellar 可能是旧版本：显式升级，保证始终用最新依赖
+          brew upgrade $FORMULAS || true
       - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
         if: runner.os == 'macOS'
         run: |
