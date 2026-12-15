@@ -7,9 +7,10 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** 头文件首段 / 工具名 → Homebrew 公式名（很多库 keg-only 且带版本后缀）。 */
 export const BREW_FORMULA = {
-  // 优先用 brew 的默认 openssl（当前是 @4，也是其它公式的依赖，本来就会装），
-  // 省掉 openssl@3 的源码编译（Intel 上 8~10 分钟），也和应用侧 `brew --prefix openssl` 的行为对齐
-  openssl: ['openssl', 'openssl@4', 'openssl@3'],
+  // 显式优先 openssl@4（brew 的 @4 公式跟随 4.x 线，当前是 4.1.1，最新）：
+  // 它本来就是 apr-util / curl / libevent / nghttp2 的依赖，不用额外编译；
+  // 不写无版本号的 `openssl`（那是 brew 的别名，指向哪一版不确定）
+  openssl: ['openssl@4', 'openssl', 'openssl@3'],
   libxml: ['libxml2'],
   'libxml2-config': ['libxml2'],
   unicode: ['icu4c'],
@@ -27,6 +28,17 @@ export const BREW_FORMULA = {
   'apu-1-config': ['apr-util'],
   'pkg-config': ['pkg-config'],
   nghttp2: ['nghttp2'],
+};
+
+/**
+ * 个别服务对公式有特殊要求。
+ *
+ * OpenSSL 4 把 ASN1_STRING 改成 opaque，Ruby 的 openssl 扩展尚未适配
+ * （Debian #1137597：ruby3.3 FTBFS with openssl 4.0），所以 ruby 固定用 openssl@3。
+ * PHP（8.4+ 已 backport 修复）、nginx、Apache httpd 都能对着 OpenSSL 4 编译。
+ */
+export const SERVICE_FORMULA_OVERRIDES = {
+  ruby: { openssl: ['openssl@3', 'openssl'] },
 };
 
 /** macOS 系统自带、不需要 brew 的库（装了反而会盖掉系统版本）。 */
