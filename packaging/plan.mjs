@@ -293,7 +293,6 @@ console.error(`规划文件：${planOut}`);
 // macOS 单独成矩阵：它们要先等「brew 预热 job」写好缓存，Linux / Windows 不必等
 const macosJobs = jobs.filter((job) => job.target_os === 'darwin');
 const otherJobs = jobs.filter((job) => job.target_os !== 'darwin');
-const services = [...new Set(jobs.map((job) => job.service))].sort();
 
 // macOS 按架构拆成两个矩阵：arm64 预热很快（bottle 现成），不必等 Intel（要源码编译）
 const macosArm = macosJobs.filter((job) => job.arch === 'arm64');
@@ -306,7 +305,6 @@ const result = {
   macos_arm64: { include: macosArm },
   macos_x64: { include: macosX64 },
   other: { include: otherJobs },
-  services: services.join(','),
   targets: targets.join(','),
   empty: jobs.length === 0,
 };
@@ -318,7 +316,6 @@ if (process.env.GITHUB_OUTPUT) {
     `matrix_macos_arm64=${JSON.stringify(result.macos_arm64)}`,
     `matrix_macos_x64=${JSON.stringify(result.macos_x64)}`,
     `matrix_other=${JSON.stringify(result.other)}`,
-    `services=${result.services}`,
     `targets=${result.targets}`,
     `empty=${result.empty}`,
   ];

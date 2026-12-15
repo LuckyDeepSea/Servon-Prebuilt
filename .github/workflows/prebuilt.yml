@@ -64,7 +64,6 @@ jobs:
       matrix_macos_arm64: ${{ steps.plan.outputs.matrix_macos_arm64 }}
       matrix_macos_x64: ${{ steps.plan.outputs.matrix_macos_x64 }}
       matrix_other: ${{ steps.plan.outputs.matrix_other }}
-      services: ${{ steps.plan.outputs.services }}
       targets: ${{ steps.plan.outputs.targets }}
       empty: ${{ steps.plan.outputs.empty }}
     steps:

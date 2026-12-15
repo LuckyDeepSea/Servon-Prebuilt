@@ -83,7 +83,7 @@ export const toJsRegex = (pattern, flags = '') => {
 
 /** 版本号按段比较（倒序：新的在前）。 */
 /** 版本比较：left < right（缺失段按 0 处理，与 Servon 端 version_less 一致）。 */
-export const versionLess = (left, right) => {
+const versionLess = (left, right) => {
   const parse = (value) =>
     String(value)
       .split(/[.\-+]/)
