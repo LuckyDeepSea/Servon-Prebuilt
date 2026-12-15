@@ -201,6 +201,13 @@ const vars = { ...(entry?.vars ?? {}), ...(planEntry?.vars ?? {}), version };
 // 与 Servon 端的 vars_with_version 一致）
 const versionSha = planEntry?.sha256 ?? entry?.sha256;
 if (versionSha) vars.version_sha = versionSha;
+// 手动注入模板变量（调试 / 手动构建用）：--var key=value[,key2=value2]
+if (typeof args.var === 'string') {
+  for (const pair of args.var.split(',')) {
+    const index = pair.indexOf('=');
+    if (index > 0) vars[pair.slice(0, index).trim()] = pair.slice(index + 1).trim();
+  }
+}
 
 if (platform.skip_build) {
   console.log(`▸ ${service} ${version} · ${platformKey}：该平台已有官方预编译产物，跳过构建`);

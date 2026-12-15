@@ -55,7 +55,8 @@ notes = "官方仅提供源码包，Servon 会在本地编译；Windows 使用�
 [[build.steps]]
 label = "配置"
 program = "./configure"
-args = ["--prefix={prefix}"]
+# brew 的 libevent 是 keg-only，configure 不会自动找到，必须显式给前缀
+args = ["--prefix={prefix}", "?if:event2_prefix:--with-libevent={event2_prefix}"]
 cwd = "{src}"
 timeout_secs = 600
 

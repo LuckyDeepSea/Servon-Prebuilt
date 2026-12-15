@@ -62,7 +62,13 @@ notes = "源码构建需要 OpenSSL、libyaml、zlib 等开发库"
 [[build.steps]]
 label = "配置"
 program = "./configure"
-args = ["--prefix={prefix}", "--disable-install-doc", "--enable-shared"]
+# brew 的 openssl@3 是 keg-only，需要显式给目录，否则可能链到系统 LibreSSL
+args = [
+  "--prefix={prefix}",
+  "--disable-install-doc",
+  "--enable-shared",
+  "?if:openssl_prefix:--with-openssl-dir={openssl_prefix}",
+]
 cwd = "{src}"
 timeout_secs = 900
 
