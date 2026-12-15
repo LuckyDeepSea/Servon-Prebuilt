@@ -50,6 +50,12 @@ on:
   schedule:
     - cron: '0 4 * * 1'   # 每周一自动跑一轮
 
+# 同一时间只跑一个 run：并发会各自规划（重复构建）并互相覆盖合并后的索引。
+# 排队而不是取消——手动触发的那轮不该被定时任务打断。
+concurrency:
+  group: prebuilt
+  cancel-in-progress: false
+
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -198,7 +204,8 @@ jobs:
     # 部分构建失败也要把成功的产物发出去（否则一次失败会让整轮白跑）
     if: ${{ !cancelled() && needs.plan.outputs.empty != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 校验会把本轮产物逐个下载回来比对，产物多时需要时间
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -251,3 +258,7 @@ jobs:
         run: |
           gh release view prebuilt >/dev/null 2>&1 || gh release create prebuilt --title "Servon 预编译包" --notes "自动构建的免编译安装包与版本索引"
           gh release upload prebuilt index.json assets/*/*.tar.gz --clobber
+      - name: 发布后校验（确保 Servon 真能装上）
+        env:
+          BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+        run: node packaging/verify.mjs
