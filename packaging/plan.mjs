@@ -214,6 +214,8 @@ console.error(`待构建：${matrix.length} 个（服务 × 版本）`);
 const MACOS_ARM64 = /^(1|true|yes|on)$/i.test(process.env.MACOS_ARM64 ?? '');
 const MACOS_ARM64_RUNNER = process.env.MACOS_ARM64_RUNNER || 'macos-15';
 const LINUX_X64_RUNNER = process.env.LINUX_X64_RUNNER || 'ubuntu-latest';
+// GitHub 没有 ubuntu-latest-arm：ARM 必须显式指定，默认可用 LINUX_ARM_RUNNER 覆盖
+const LINUX_ARM_RUNNER = process.env.LINUX_ARM_RUNNER || 'ubuntu-26.04-arm';
 
 const TARGETS = [
   { os: 'macos-13', target_os: 'darwin', arch: 'x64', key: 'macos-x86_64' },
@@ -222,7 +224,7 @@ const TARGETS = [
     ? [{ os: MACOS_ARM64_RUNNER, target_os: 'darwin', arch: 'arm64', key: 'macos-aarch64' }]
     : []),
   { os: LINUX_X64_RUNNER, target_os: 'linux', arch: 'x64', key: 'linux-x86_64' },
-  { os: 'ubuntu-24.04-arm', target_os: 'linux', arch: 'arm64', key: 'linux-aarch64' },
+  { os: LINUX_ARM_RUNNER, target_os: 'linux', arch: 'arm64', key: 'linux-aarch64' },
   { os: 'windows-latest', target_os: 'win32', arch: 'x64', key: 'windows-x86_64' },
 ];
 

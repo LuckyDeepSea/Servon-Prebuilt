@@ -260,6 +260,11 @@ if (!dryRun) {
   if (inner.length === 1 && statSync(join(src, inner[0])).isDirectory()) {
     cpSync(join(src, inner[0]), src, { recursive: true, force: true });
   }
+
+  // 统一 mtime（必须在归并之后）：cpSync 不保留 mtime，复制顺序会让 configure.ac
+  // 比 aclocal.m4 新几纳秒，make 就会用打包机的精确版本（如 aclocal-1.18）重新生成
+  // autotools 文件，runner 上必然找不到命令。全部设成同一时刻即可。
+  run('find', [src, '-exec', 'touch', '-t', '200001010000', '{}', '+']);
 }
 
 // ---------------------------------------------------------------- 3. 构建（复用清单的 build.steps）
