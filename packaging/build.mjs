@@ -477,14 +477,17 @@ if (!dryRun) {
       for (const dep of deps) {
         const name = basename(dep);
         const target = join(libDir, name);
+        if (!existsSync(dep)) {
+          // 静默跳过会产出指向不存在库的包，必须喊出来
+          console.warn(`    ⚠ ${bin.replace(`${prefix}/`, '')} 依赖的库在构建机上不存在：${dep}`);
+          continue;
+        }
         // 前缀内部已安装到 lib/ 的库（libpq.dylib 等）不能重复复制
-        if (!copied.has(name) && existsSync(dep) && !sameFile(dep, target)) {
+        if (!copied.has(name) && !sameFile(dep, target)) {
           cpSync(dep, target);
           copied.add(name);
         }
-        if (existsSync(dep)) {
-          run('install_name_tool', ['-change', dep, `@rpath/${name}`, bin]);
-        }
+        run('install_name_tool', ['-change', dep, `@rpath/${name}`, bin]);
       }
       const rpaths = (spawnSync('otool', ['-l', bin], { encoding: 'utf8' }).stdout ?? '');
       if (!rpaths.includes('@loader_path/../lib')) {
@@ -494,12 +497,33 @@ if (!dryRun) {
       run('codesign', ['-f', '-s', '-', bin]);
     }
     console.log(`    已打包 ${copied.size} 个动态库`);
+
+    // 重定位后自检：@rpath 指向的库必须都在 lib/ 里
+    for (const bin of binaries) {
+      const refs = (spawnSync('otool', ['-L', bin], { encoding: 'utf8' }).stdout ?? '')
+        .split('\n')
+        .slice(1)
+        .map((line) => line.trim().split(' ')[0])
+        .filter((dep) => dep.startsWith('@rpath/'));
+      const broken = refs.filter((dep) => !existsSync(join(libDir, basename(dep))));
+      if (broken.length > 0) {
+        console.warn(`    ⚠ ${bin.replace(`${prefix}/`, '')} 仍缺库：${broken.join(', ')}`);
+      }
+    }
   } else if (os === 'linux') {
     console.log('  收集动态库并改写 rpath…');
     const copied = new Set();
     for (const bin of walk(prefix)) {
       if (isSymlink(bin) || !binaryKind(bin)) continue;
-      const deps = (spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '')
+      const lddOut = spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '';
+      const notFound = lddOut
+        .split('\n')
+        .filter((line) => line.includes('not found'))
+        .map((line) => line.trim().split(' ')[0]);
+      if (notFound.length > 0) {
+        console.warn(`    ⚠ ${bin.replace(`${prefix}/`, '')} 依赖的库在构建机上找不到：${notFound.join(', ')}`);
+      }
+      const deps = lddOut
         .split('\n')
         .map((line) => line.trim())
         .filter((line) => line.includes('=>') && !line.includes('not found'))
@@ -520,6 +544,21 @@ if (!dryRun) {
       run('patchelf', ['--set-rpath', '$ORIGIN/../lib', bin]);
     }
     console.log(`    已打包 ${copied.size} 个动态库`);
+
+    // 重定位后自检：把 lib/ 加入搜索路径再跑 ldd，仍找不到就是真缺
+    for (const bin of walk(prefix).filter((file) => !isSymlink(file) && binaryKind(file))) {
+      const out = spawnSync('ldd', [bin], {
+        encoding: 'utf8',
+        env: { ...process.env, LD_LIBRARY_PATH: libDir },
+      }).stdout ?? '';
+      const broken = out
+        .split('\n')
+        .filter((line) => line.includes('not found'))
+        .map((line) => line.trim().split(' ')[0]);
+      if (broken.length > 0) {
+        console.warn(`    ⚠ ${bin.replace(`${prefix}/`, '')} 仍缺库：${broken.join(', ')}`);
+      }
+    }
   }
 }
 

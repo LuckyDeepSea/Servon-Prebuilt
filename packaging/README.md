@@ -61,6 +61,46 @@ redis 8.12.2、ruby 4.0.10、memcached 1.6.47 —— 7 个需要源码构建的�
 
 规划时会跳过**已产出全平台包**的版本（读 `dist/index.json`），避免重复构建。
 
+## 清单能力（与 Servon 端一致）
+
+流水线完整实现了内置清单的构建语义，不是"另一套"：
+
+| 清单字段 | 作用 | 流水线实现 |
+| --- | --- | --- |
+| `build.requires` | 构建工具预检（缺失即失败） | `which` 检查；可用 `overrides.json` 的 `skip_requires` 放宽 |
+| `build.requires_libs` | 头文件探测，注入 `<库名>_prefix` | 含多架构 / 版本化 include 目录与 brew 公式映射 |
+| `build.probe_prefixes` | 只认 Homebrew 公式的前缀（如 macOS 的 libiconv） | 校验头文件存在后才注入 |
+| `?if:<var>:<arg>` | 条件参数 | 展开前校验，下载地址变量缺失即失败 |
+| `?if:jobs:-j{jobs}` | 并行度 | `min(核数, 内存GiB/2)`，上限 8 |
+| `sha256 = "{version_sha}"` | 版本级校验和 | 由 plan 传入的 `sha256` 注入 |
+
+## 产物自检
+
+构建完成后依次做三件事，任何异常都会在日志里喊出来：
+
+1. **冒烟检查**：对每个 bin 角色跑 `--version` / `-v` / `-V`；
+2. **重定位自检**：macOS 校验 `@rpath/` 指向的库都在 `lib/`；Linux 把 `lib/` 加进 `LD_LIBRARY_PATH` 再跑 `ldd`；
+3. **缺失依赖告警**：构建机上就不存在的库不再静默跳过。
+
+## 平台覆盖（`overrides.json`）
+
+仅在官方依赖不满足时使用的流水线侧覆盖，**不改动应用仓库清单**：
+
+```json
+{
+  "nginx": { "linux-x86_64": { "remove": ["--with-http_v3_module"] } },
+  "php":   { "macos-aarch64": { "add": ["--with-iconv=brew:libiconv"] } }
+}
+```
+
+- `remove`：从构建参数里移除；`add`：给第一条步骤追加（`brew:<公式>` 自动解析成 `brew --prefix`）；
+- `skip_requires` / `strict_requires: false`：放宽工具预检。
+
+## GitHub Actions 输入
+
+`services`、`limit`、`macos_x64_runner`、`macos_arm64_runner`、`linux_x64_runner`、`linux_arm_runner`。
+**注意**：无效的 runner 标签不会报错，job 会一直排队不分配。
+
 ## 流水线做了什么
 
 1. **读内置清单**：`src-tauri/src/manifest/builtin/<id>.toml` 的 `platforms`（源码 URL）与 `build.steps`；
