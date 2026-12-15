@@ -11,27 +11,22 @@ on:
         description: '每个服务构建最近几个版本'
         required: false
         default: '2'
-      macos_arm64:
-        description: '是否构建 macOS arm64（账号拿不到 arm64 runner 时保持关闭）'
-        type: boolean
-        required: false
-        default: false
       macos_x64_runner:
         description: 'macOS x64 runner（macos-13 已下线；无效标签不会报错，job 会一直排队）'
         type: choice
         required: false
-        default: 'macos-15-intel'
+        default: 'macos-26-intel'
         options:
-          - macos-15-intel
           - macos-26-intel
+          - macos-15-intel
       macos_arm64_runner:
-        description: 'macOS arm64 runner（仅在勾选「构建 macOS arm64」时生效）'
+        description: 'macOS arm64 runner'
         type: choice
         required: false
-        default: 'macos-15'
+        default: 'macos-26'
         options:
-          - macos-15
           - macos-26
+          - macos-15
           - macos-latest
       linux_x64_runner:
         description: 'Linux x64 runner（ubuntu-latest 目前是 Ubuntu 26.04；想和 arm64 统一基线可选 24.04）'
@@ -80,9 +75,8 @@ jobs:
         env:
           # 提高 GitHub API 限流（匿名 60 次/小时 → 5000 次/小时）
           GITHUB_TOKEN: ${{ github.token }}
-          MACOS_ARM64: ${{ github.event.inputs.macos_arm64 || 'false' }}
-          MACOS_X64_RUNNER: ${{ github.event.inputs.macos_x64_runner || 'macos-15-intel' }}
-          MACOS_ARM64_RUNNER: ${{ github.event.inputs.macos_arm64_runner || 'macos-15' }}
+          MACOS_X64_RUNNER: ${{ github.event.inputs.macos_x64_runner || 'macos-26-intel' }}
+          MACOS_ARM64_RUNNER: ${{ github.event.inputs.macos_arm64_runner || 'macos-26' }}
           LINUX_X64_RUNNER: ${{ github.event.inputs.linux_x64_runner || 'ubuntu-latest' }}
           LINUX_ARM_RUNNER: ${{ github.event.inputs.linux_arm_runner || 'ubuntu-26.04-arm' }}
         run: |
@@ -124,9 +118,6 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    # macOS arm64 runner 在部分账号/区域不可用：不阻断整轮，其余平台照常发布。
-    # Servon 端已支持「产物未覆盖的平台回落到源码构建」，不会变成不可用。
-    continue-on-error: ${{ matrix.target_os == 'darwin' && matrix.arch == 'arm64' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
