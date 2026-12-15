@@ -272,6 +272,8 @@ for (const item of matrix) {
     if (!platform) continue;
     // 官方已提供预编译产物（skip_build）→ 无需构建
     if (platform.skip_build) continue;
+    // 该平台已有产物 → 只补缺失的平台，不整版重编
+    if (built.has(`${item.service}@${item.version}@${target.key}`)) continue;
     jobs.push({
       os: target.os,
       target_os: target.target_os,
