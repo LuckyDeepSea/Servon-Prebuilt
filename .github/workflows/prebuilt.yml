@@ -16,6 +16,23 @@ on:
         type: boolean
         required: false
         default: false
+      macos_x64_runner:
+        description: 'macOS x64 runner（macos-13 已下线；无效标签不会报错，job 会一直排队）'
+        type: choice
+        required: false
+        default: 'macos-15-intel'
+        options:
+          - macos-15-intel
+          - macos-26-intel
+      macos_arm64_runner:
+        description: 'macOS arm64 runner（仅在勾选「构建 macOS arm64」时生效）'
+        type: choice
+        required: false
+        default: 'macos-15'
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
       linux_x64_runner:
         description: 'Linux x64 runner（ubuntu-latest 目前是 Ubuntu 26.04；想和 arm64 统一基线可选 24.04）'
         type: choice
@@ -63,7 +80,8 @@ jobs:
           # 提高 GitHub API 限流（匿名 60 次/小时 → 5000 次/小时）
           GITHUB_TOKEN: ${{ github.token }}
           MACOS_ARM64: ${{ github.event.inputs.macos_arm64 || 'false' }}
-          MACOS_ARM64_RUNNER: macos-15
+          MACOS_X64_RUNNER: ${{ github.event.inputs.macos_x64_runner || 'macos-15-intel' }}
+          MACOS_ARM64_RUNNER: ${{ github.event.inputs.macos_arm64_runner || 'macos-15' }}
           LINUX_X64_RUNNER: ${{ github.event.inputs.linux_x64_runner || 'ubuntu-latest' }}
           LINUX_ARM_RUNNER: ${{ github.event.inputs.linux_arm_runner || 'ubuntu-26.04-arm' }}
         run: |
