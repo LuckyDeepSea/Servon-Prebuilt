@@ -17,7 +17,17 @@
  */
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { ROOT, parseArgs, resolveManifestDir } from './common.mjs';
@@ -64,6 +74,15 @@ const run = (cmd, cmdArgs, opts = {}) => {
 };
 
 const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+/** 判断两个路径是否指向同一个文件（软链也算），避免把前缀内已有的库再复制一份。 */
+const sameFile = (a, b) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return resolve(a) === resolve(b);
+  }
+};
 
 const expand = (input, vars) => String(input).replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? '');
 
@@ -355,8 +374,10 @@ if (!dryRun) {
         .filter((dep) => dep && !dep.startsWith('/usr/lib/') && !dep.startsWith('/System/'));
       for (const dep of deps) {
         const name = basename(dep);
-        if (!copied.has(name) && existsSync(dep)) {
-          cpSync(dep, join(libDir, name));
+        const target = join(libDir, name);
+        // 前缀内部已安装到 lib/ 的库（libpq.dylib 等）不能重复复制
+        if (!copied.has(name) && existsSync(dep) && !sameFile(dep, target)) {
+          cpSync(dep, target);
           copied.add(name);
         }
         if (existsSync(dep)) {
@@ -385,8 +406,10 @@ if (!dryRun) {
         .filter((dep) => dep.startsWith('/') && !dep.startsWith('/lib/') && !dep.startsWith('/usr/lib/'));
       for (const dep of deps) {
         const name = basename(dep);
-        if (!copied.has(name) && existsSync(dep)) {
-          cpSync(dep, join(libDir, name));
+        const target = join(libDir, name);
+        // 前缀内部已安装到 lib/ 的库（libpq.so.5 等）不能重复复制
+        if (!copied.has(name) && existsSync(dep) && !sameFile(dep, target)) {
+          cpSync(dep, target);
           copied.add(name);
         }
       }
