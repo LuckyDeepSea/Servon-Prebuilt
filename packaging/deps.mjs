@@ -66,7 +66,7 @@ for (const { service, version } of targets) {
     // 头文件可能是 `openssl/opensslv.h`（取首段）或 `pcre2.h`（去掉扩展名）
     const key = String(name).split('/')[0].replace(/\.h$/, '');
     if (MACOS_SYSTEM_LIBS.has(key)) return;
-    // 清单指定的公式优先（按版本区间 `brew_formula_rules` 或固定 `brew_formulas`）
+    // 清单指定的公式优先（`build.brew_formula_rules` 按版本区间）
     const explicit = resolveBrewFormula(key, version, build);
     if (!explicit && !BREW_FORMULA[key]) {
       console.error(`  ⚠ ${service}：${name} 没有公式映射，按原名尝试 brew install ${key}`);

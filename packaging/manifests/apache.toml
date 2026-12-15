@@ -58,15 +58,12 @@ requires = ["cc", "make", "apr-1-config", "apu-1-config"]
 requires_libs = ["openssl/opensslv.h", "pcre2.h", "apr-1.0/apr.h", "nghttp2/nghttp2.h"]
 notes = "源码构建需要 APR / APR-Util / PCRE2 开发库；这是扩展槽位，MVP 阶段建议优先使用 Nginx 或 Caddy"
 
-# 按版本选 OpenSSL：较新版本支持 OpenSSL 4，更老版本回退 @3
-[[build.brew_formula_rules]]
-lib = "openssl"
-min_version = "2.4.62"
-formula = "openssl@4"
-
-[[build.brew_formula_rules]]
-lib = "openssl"
-formula = "openssl@3"
+# 较新版本支持 OpenSSL 4，更老版本用 @3
+[build.brew_formula_rules]
+openssl = [
+  { min_version = "2.4.62", formula = "openssl@4" },
+  { formula = "openssl@3" },
+]
 
 [[build.steps]]
 label = "配置"

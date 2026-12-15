@@ -95,15 +95,12 @@ requires_libs = [
 ]
 notes = "源码构建需要 libxml2、OpenSSL、curl、zlib、libzip、ICU 等开发库；缺少时 configure 会给出明确报错"
 
-# 按版本选 OpenSSL：8.4+ 已修复 OpenSSL 4 兼容，用最新的；更老版本回退 LTS 的 @3
-[[build.brew_formula_rules]]
-lib = "openssl"
-min_version = "8.4"
-formula = "openssl@4"
-
-[[build.brew_formula_rules]]
-lib = "openssl"
-formula = "openssl@3"
+# OpenSSL 4 的兼容修复只 backport 到 PHP 8.4+，更老的版本用 LTS 的 @3
+[build.brew_formula_rules]
+openssl = [
+  { min_version = "8.4", formula = "openssl@4" },
+  { formula = "openssl@3" },
+]
 
 [[build.steps]]
 label = "配置"

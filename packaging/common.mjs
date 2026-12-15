@@ -9,7 +9,7 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BREW_FORMULA = {
   // 默认用 openssl@3（LTS，EOL 2030-04）：所有服务、所有版本都兼容。
   // OpenSSL 4 只支持到 2027-11，且 PHP < 8.4 / Ruby 尚未适配；
-  // 清单可用 `build.brew_formulas` 单独覆盖。
+  // 清单可用 `build.brew_formula_rules` 按版本区间覆盖。
   openssl: ['openssl@3', 'openssl'],
   libxml: ['libxml2'],
   'libxml2-config': ['libxml2'],
@@ -100,16 +100,15 @@ export const versionLess = (left, right) => {
 
 /**
  * 解析某个库在指定版本下该用哪个 Homebrew 公式：
- * 先看 `build.brew_formula_rules`（按版本区间，自上而下第一条命中），再看固定的 `build.brew_formulas`。
+ * `build.brew_formula_rules[lib]`（规则列表，自上而下第一条命中的生效）；没有规则返回 null。
  */
 export const resolveBrewFormula = (lib, version, build) => {
-  for (const rule of build?.brew_formula_rules ?? []) {
-    if (rule.lib !== lib) continue;
+  for (const rule of build?.brew_formula_rules?.[lib] ?? []) {
     if (rule.min_version && versionLess(version, rule.min_version)) continue;
     if (rule.max_version && versionLess(rule.max_version, version)) continue;
     return rule.formula;
   }
-  return build?.brew_formulas?.[lib] ?? null;
+  return null;
 };
 
 export const compareVersionsDesc = (a, b) => {

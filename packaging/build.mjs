@@ -159,7 +159,7 @@ const probeLibs = (requiresLibs, build, version) => {
     // 注意：brew --prefix 对「未安装」的公式也会返回路径并成功，
     // 所以不能遇到第一个成功就 break——要把候选公式的根都收集起来，再靠头文件存在性判定
     const brewRoots = [];
-    // 清单指定的公式优先（按版本区间 `brew_formula_rules` 或固定 `brew_formulas`）
+    // 清单指定的公式优先（`build.brew_formula_rules` 按版本区间）
     const explicit = resolveBrewFormula(name, version, build);
     const candidates = explicit ? [explicit] : (BREW_FORMULA[name] ?? [name]);
     for (const formula of candidates) {
