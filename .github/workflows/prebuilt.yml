@@ -162,9 +162,9 @@ jobs:
           FORMULAS="pkg-config pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
             libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp libiconv \
             apr apr-util"
+          # brew install 默认就会把「已装但过期」的公式升级到最新
+          # （除非设置 HOMEBREW_NO_INSTALL_UPGRADE，我们没设），所以不需要额外 upgrade
           brew install $FORMULAS || true
-          # 缓存恢复的 Cellar 可能是旧版本：显式升级，保证始终用最新依赖
-          brew upgrade $FORMULAS || true
       - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
         if: runner.os == 'macOS'
         run: |
