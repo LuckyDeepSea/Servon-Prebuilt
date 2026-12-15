@@ -132,10 +132,12 @@ const LIB_ROOTS = [
   '/usr/include/postgresql',
   '/usr/local/include',
   '/opt/homebrew/include',
-  '/usr/local/opt/openssl@3/include',
-  '/opt/homebrew/opt/openssl@3/include',
   '/usr/local/opt/openssl/include',
   '/opt/homebrew/opt/openssl/include',
+  '/usr/local/opt/openssl@4/include',
+  '/opt/homebrew/opt/openssl@4/include',
+  '/usr/local/opt/openssl@3/include',
+  '/opt/homebrew/opt/openssl@3/include',
 ];
 
 const probeLibs = (requiresLibs) => {
