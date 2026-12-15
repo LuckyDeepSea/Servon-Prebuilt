@@ -118,6 +118,13 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # Homebrew 提速：自动更新实测能占掉一半安装时间；注意这些变量必须带值（=1）
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -133,15 +140,22 @@ jobs:
             libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
             libevent-dev libargon2-dev libnghttp2-dev libgmp-dev \
             libapr1-dev libaprutil1-dev
-      # Homebrew 缓存：25 个公式逐个安装是 macOS job 最慢的一段，命中缓存后只需几秒
+      # Homebrew 缓存：25 个公式逐个安装是 macOS job 最慢的一段。
+      # 同时缓存前缀（Cellar）与下载缓存，命中后 brew install 基本是空操作。
+      - name: 计算 Homebrew 前缀（macOS）
+        if: runner.os == 'macOS'
+        id: brew
+        run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
       - name: 恢复 Homebrew 缓存（macOS）
         if: runner.os == 'macOS'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
-          path: ~/Library/Caches/Homebrew
-          key: brew-${{ runner.os }}-${{ hashFiles('.github/workflows/prebuilt.yml') }}
+          path: |
+            ${{ steps.brew.outputs.prefix }}
+            ~/Library/Caches/Homebrew
+          key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/prebuilt.yml') }}
           restore-keys: |
-            brew-${{ runner.os }}-
+            brew-${{ runner.os }}-${{ runner.arch }}-
       - name: 安装构建依赖（macOS）
         if: runner.os == 'macOS'
         run: |
