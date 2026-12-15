@@ -122,7 +122,7 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
    - macOS：`otool -L` 找出非系统动态库 → 复制到 `lib/` → `install_name_tool -change` 改成 `@rpath/<name>` → 补 `@loader_path/../lib` → **`codesign -f -s -`**（arm64 必须有签名才能执行）；
    - Linux：`ldd` 找非系统 `.so` → 复制到 `lib/` → `patchelf --set-rpath '$ORIGIN/../lib'`；
    - Windows：无需改写， DLL 随包即可；
-5. **打包**：`tar.gz`（Windows 为 `zip`）+ sha256；
+5. **打包**：统一 `tar.gz` + sha256（bsdtar 在三个平台都自带，解压 zip 也用它）；
 6. **写索引**：合并进 `dist/index.json`（同服务同版本的同平台产物会被替换）。
 
 ## 在 Servon 里使用
@@ -134,19 +134,32 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 
 ## 构建矩阵（CI）
 
-`.github/workflows/prebuilt.yml`：macOS 13（x86_64）/ macOS 14（arm64）/ ubuntu-22.04 / ubuntu-24.04-arm /
-windows-2022，按服务 × 版本矩阵构建并上传到 GitHub Releases。
+```text
+plan          自动发现 → matrix_macos / matrix_other / warm_matrix / services
+ ├─ warm-macos   每个架构一个：装本轮需要的全部 brew 公式 → 写缓存
+ ├─ build-macos  等预热完成 → 命中缓存 → 构建
+ └─ build        Linux / Windows（不等预热）
+publish         合并索引 → 上传 Release → 端到端校验
+```
 
-## 已验证 / 待验证
+- **runner**：macOS `macos-26-intel`（x64）/ `macos-26`（arm64）；Linux `ubuntu-latest` / `ubuntu-26.04-arm`。
+  Windows 平台都是官方预编译（`skip_build`）或清单未声明，**不会排构建 job**。
+- **串行保护**：`concurrency: { group: prebuilt, cancel-in-progress: false }`——并发 run 会重复构建并互相覆盖索引。
+- **依赖推导**：`deps.mjs` 按清单的 `requires_libs` / `requires` / `probe_prefixes` 推出每个服务需要的 brew 公式
+  （redis 1 个、php 10 个），不再全量装 21 个。
+- **Homebrew 缓存**：key 带 `github.run_id`，预热 job 的升级结果能写回并被后续 job / 下一轮继承；
+  `restore-keys` 前缀匹配拿最新那份，7 天未访问自动清理，仓库上限 10GB。
 
-- ✅ 已在 macOS x86_64 实跑通过：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
-- ⬜ 待验证：arm64、Linux（patchelf）、Windows；以及需要打包 OpenSSL / PCRE2 / libevent 的服务（nginx / php / memcached / apache）——
-  这些服务的可重定位边界（模块路径、配置文件里的绝对前缀）需要逐个实跑确认；
-- ⬜ 发布：GitHub Releases 可直接用；如需 CDN 或对象存储，改 `--base-url` 即可。
+## 已验证
+
+- ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
+- ✅ CI 已产出包：apache / memcached / nginx / php / postgresql / redis / ruby（Linux x64 + arm64、macOS x64 + arm64）；
+- ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
 
 ## 注意
 
 - 源码包没有校验和的服务（当前多数内置清单）会在构建时告警——建议逐步给清单补 `checksum_url`；
-- 产物是**按平台 ABI** 打包的：Linux 包依赖宿主 glibc 基线（建议 ubuntu-22.04 起构建）；
+- 产物是**按平台 ABI** 打包的：Linux 包会记录构建机的 glibc（`min_glibc`），Servon 端安装前比对，
+  本机更低时直接拒绝并提示改用源码编译；
 - 目录前缀被编译进二进制的服务（nginx 的 `--prefix`、PHP 的 `--prefix`）需要在清单的 `start` 里用 `-p` / `-c` 覆盖，
   否则会去找构建时的哨兵路径——这是最常见的「装上跑不起来」原因。

@@ -14,7 +14,9 @@ runs:
         path: |
           ${{ steps.brew.outputs.prefix }}
           ~/Library/Caches/Homebrew
-        # key 覆盖所有会影响「装哪些公式」的文件：改了依赖清单或推导脚本就换缓存
-        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/prebuilt.yml', '.github/actions/build/action.yml', 'packaging/deps.mjs', 'packaging/manifests/*.toml') }}
+        # key 带 run_id：每次运行存一份新缓存，预热 job 的升级结果能写回并被后续 job / 下一轮继承。
+        # （key 已存在时 actions/cache 不会重新保存，稳定 key 会让升级在每个 job 里重做一遍）
+        # restore-keys 前缀匹配会拿到最新那份；7 天未访问自动清理，仓库上限 10GB。
+        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
         restore-keys: |
           brew-${{ runner.os }}-${{ runner.arch }}-

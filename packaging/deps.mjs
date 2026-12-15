@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { BREW_FORMULA, MACOS_SYSTEM_LIBS, ROOT, parseArgs, resolveManifestDir } from './common.mjs';
+import { BREW_FORMULA, MACOS_SYSTEM_LIBS, parseArgs, resolveManifestDir } from './common.mjs';
 
 /** 清单的 requires_libs / requires 没表达、但 configure 确实需要的公式 */
 const EXTRA = {
