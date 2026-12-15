@@ -1,0 +1,119 @@
+name: 构建免编译包
+description: 安装依赖（Linux apt / macOS brew）、读取规划文件、构建并上传产物
+
+inputs:
+  service:
+    description: 服务 id
+    required: true
+  version:
+    description: 版本号
+    required: true
+  target_os:
+    description: darwin | linux | win32
+    required: true
+  arch:
+    description: x64 | arm64
+    required: true
+  base_url:
+    description: 产物下载地址前缀
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: 安装流水线依赖
+      shell: bash
+      working-directory: packaging
+      run: npm ci
+
+    - name: 安装构建依赖（Linux）
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential patchelf file pkg-config flex bison \
+          libpcre2-dev zlib1g-dev libssl-dev libxml2-dev libcurl4-openssl-dev \
+          libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev \
+          libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
+          libevent-dev libargon2-dev libnghttp2-dev libgmp-dev \
+          libapr1-dev libaprutil1-dev
+
+    # Homebrew 缓存：命中后 brew install 基本是空操作（预热 job 已把公式装好）
+    - name: 计算 Homebrew 前缀（macOS）
+      if: runner.os == 'macOS'
+      id: brew
+      shell: bash
+      run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
+    - name: 恢复 Homebrew 缓存（macOS）
+      if: runner.os == 'macOS'
+      uses: actions/cache@v6
+      with:
+        path: |
+          ${{ steps.brew.outputs.prefix }}
+          ~/Library/Caches/Homebrew
+        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/prebuilt.yml') }}
+        restore-keys: |
+          brew-${{ runner.os }}-${{ runner.arch }}-
+    - name: 按清单推导需要的 Homebrew 公式（macOS）
+      if: runner.os == 'macOS'
+      id: deps
+      shell: bash
+      run: |
+        FORMULAS="$(node packaging/deps.mjs --service ${{ inputs.service }})"
+        echo "formulas=$FORMULAS" >> "$GITHUB_OUTPUT"
+        echo "本服务需要：$FORMULAS"
+    - name: 安装构建依赖（macOS）
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        # brew install 默认就会把「已装但过期」的公式升级到最新
+        # （除非设置 HOMEBREW_NO_INSTALL_UPGRADE，我们没设），所以不需要额外 upgrade
+        brew install ${{ steps.deps.outputs.formulas }} || true
+    - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        # 注意：同名变量多次写 $GITHUB_ENV 只有最后一次生效，必须先在 shell 里累加再写一次
+        PKG_PATH=""
+        for f in ${{ steps.deps.outputs.formulas }}; do
+          prefix="$(brew --prefix "$f" 2>/dev/null || true)"
+          [ -n "$prefix" ] || continue
+          [ -d "$prefix/bin" ] && echo "$prefix/bin" >> "$GITHUB_PATH"
+          [ -d "$prefix/lib/pkgconfig" ] && PKG_PATH="${PKG_PATH:+$PKG_PATH:}$prefix/lib/pkgconfig"
+        done
+        if [ -n "$PKG_PATH" ]; then
+          echo "PKG_CONFIG_PATH=$PKG_PATH${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$PKG_PATH"
+        fi
+
+    - name: 获取规划文件（含模板变量与源码校验和）
+      uses: actions/download-artifact@v8
+      with:
+        name: plan
+        path: plan
+    - name: 检查规划文件
+      shell: bash
+      run: |
+        echo "工作区：$GITHUB_WORKSPACE"
+        ls -R "$GITHUB_WORKSPACE/plan"
+        test -f "$GITHUB_WORKSPACE/plan/plan.json"
+
+    - name: 构建免编译包
+      shell: bash
+      working-directory: packaging
+      run: |
+        node build.mjs \
+          --service ${{ inputs.service }} \
+          --version ${{ inputs.version }} \
+          --os ${{ inputs.target_os }} \
+          --arch ${{ inputs.arch }} \
+          --out dist \
+          --plan "${{ github.workspace }}/plan" \
+          --base-url ${{ inputs.base_url }}
+
+    - name: 上传产物
+      uses: actions/upload-artifact@v7
+      with:
+        name: prebuilt-${{ inputs.service }}-${{ inputs.version }}-${{ inputs.target_os }}-${{ inputs.arch }}
+        path: packaging/dist/*
+        if-no-files-found: error

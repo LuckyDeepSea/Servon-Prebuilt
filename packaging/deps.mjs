@@ -19,18 +19,30 @@ const EXTRA = {
 };
 
 const args = parseArgs();
-const service = args.service;
-if (!service) {
-  console.error('用法：node deps.mjs --service <id>');
+// --service 单个；--services a,b 取并集（缓存预热 job 用）
+const services = args.service
+  ? [args.service]
+  : String(args.services ?? '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+if (services.length === 0) {
+  console.error('用法：node deps.mjs --service <id> | --services a,b');
   process.exit(1);
 }
 
 const manifestDir = resolveManifestDir(args);
-const manifest = parseToml(readFileSync(join(manifestDir, `${service}.toml`), 'utf8'));
-const build = manifest.build ?? {};
+const manifests = services.map((id) => {
+  try {
+    return parseToml(readFileSync(join(manifestDir, `${id}.toml`), 'utf8'));
+  } catch {
+    console.error(`  ⚠ 清单 ${id}.toml 不存在，已跳过`);
+    return null;
+  }
+}).filter(Boolean);
 
 const formulas = new Set(['pkg-config']); // 探测与 configure 都要用
-const add = (name) => {
+const add = (name, service) => {
   // 头文件可能是 `openssl/opensslv.h`（取首段）或 `pcre2.h`（去掉扩展名）
   const key = String(name).split('/')[0].replace(/\.h$/, '');
   if (MACOS_SYSTEM_LIBS.has(key)) return;
@@ -41,11 +53,15 @@ const add = (name) => {
   formulas.add((mapped ?? [key])[0]);
 };
 
-for (const header of build.requires_libs ?? []) add(header);
-for (const tool of build.requires ?? []) {
-  if (BREW_FORMULA[tool]) formulas.add(BREW_FORMULA[tool][0]);
+for (const manifest of manifests) {
+  const build = manifest.build ?? {};
+  const service = manifest.id;
+  for (const header of build.requires_libs ?? []) add(header, service);
+  for (const tool of build.requires ?? []) {
+    if (BREW_FORMULA[tool]) formulas.add(BREW_FORMULA[tool][0]);
+  }
+  for (const item of build.probe_prefixes ?? []) formulas.add(item.brew);
+  for (const formula of EXTRA[service] ?? []) formulas.add(formula);
 }
-for (const item of build.probe_prefixes ?? []) formulas.add(item.brew);
-for (const formula of EXTRA[service] ?? []) formulas.add(formula);
 
 process.stdout.write([...formulas].sort().join(' '));

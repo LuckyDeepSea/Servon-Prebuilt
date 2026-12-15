@@ -9,7 +9,7 @@
  *   node plan.mjs --services redis,php  # 只规划指定服务
  *   node plan.mjs --index dist/index.json   # 已有产物索引（避免重复构建）
  */
-import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { ROOT, compareVersionsDesc, parseArgs, resolveManifestDir, toJsRegex } from './common.mjs';
@@ -290,4 +290,26 @@ mkdirSync(dirname(planOut), { recursive: true });
 writeFileSync(planOut, `${JSON.stringify(planEntries, null, 2)}\n`);
 console.error(`规划文件：${planOut}`);
 
-process.stdout.write(JSON.stringify({ include: jobs }));
+// macOS 单独成矩阵：它们要先等「brew 预热 job」写好缓存，Linux / Windows 不必等
+const macosJobs = jobs.filter((job) => job.target_os === 'darwin');
+const otherJobs = jobs.filter((job) => job.target_os !== 'darwin');
+const services = [...new Set(jobs.map((job) => job.service))].sort();
+
+const result = {
+  macos: { include: macosJobs },
+  other: { include: otherJobs },
+  services: services.join(','),
+  empty: jobs.length === 0,
+};
+process.stdout.write(JSON.stringify(result));
+
+// 在 GitHub Actions 里直接写 job outputs，省得 workflow 再解析 stdout
+if (process.env.GITHUB_OUTPUT) {
+  const lines = [
+    `matrix_macos=${JSON.stringify(result.macos)}`,
+    `matrix_other=${JSON.stringify(result.other)}`,
+    `services=${result.services}`,
+    `empty=${result.empty}`,
+  ];
+  appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join('\n')}\n`);
+}

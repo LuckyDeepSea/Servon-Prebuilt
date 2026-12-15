@@ -55,7 +55,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
+      matrix_macos: ${{ steps.plan.outputs.matrix_macos }}
+      matrix_other: ${{ steps.plan.outputs.matrix_other }}
+      services: ${{ steps.plan.outputs.services }}
       empty: ${{ steps.plan.outputs.empty }}
     steps:
       - uses: actions/checkout@v7
@@ -93,14 +95,9 @@ jobs:
           else
             echo "未找到已发布索引，本轮不跳过任何版本"
           fi
-          MATRIX=$(node plan.mjs "${ARGS[@]}" 2>plan.log)
+          # plan.mjs 会直接把 matrix_macos / matrix_other / services / empty 写进 $GITHUB_OUTPUT
+          node plan.mjs "${ARGS[@]}" >/dev/null 2>plan.log
           cat plan.log
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          if [ "$MATRIX" = '{"include":[]}' ]; then
-            echo "empty=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "empty=false" >> "$GITHUB_OUTPUT"
-          fi
           # 规划文件必须生成，否则 build 阶段拿不到模板变量
           test -f plan.json || { echo "::error::plan.json 未生成"; exit 1; }
           echo "plan.json 条目数：$(node -e 'console.log(require("./plan.json").length)')" 
@@ -111,20 +108,23 @@ jobs:
             packaging/plan.log
             packaging/plan.json
 
-  build:
+  # 预热 Homebrew：把本轮涉及的所有公式一次装好并写入缓存，
+  # 后续所有 macOS 构建 job 命中缓存后 brew install 近似空操作。
+  # （Intel macOS 26 已无 bottle，brew 要源码编译公式，这一段最慢，最值得复用）
+  warm-macos:
+    name: "🔥 预热 Homebrew（${{ matrix.label }}）"
     needs: plan
     if: needs.plan.outputs.empty != 'true'
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    env:
-      # 只保留不影响「依赖新鲜度」的开关：
-      # 不关自动更新（要始终用最新依赖），也不关依赖升级检查。
-      HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      HOMEBREW_NO_ENV_HINTS: '1'
-      HOMEBREW_NO_ANALYTICS: '1'
+      matrix:
+        include:
+          - label: arm64
+            runner: ${{ github.event.inputs.macos_arm64_runner || 'macos-26' }}
+          - label: x64
+            runner: ${{ github.event.inputs.macos_x64_runner || 'macos-26-intel' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -133,24 +133,10 @@ jobs:
       - name: 安装流水线依赖
         working-directory: packaging
         run: npm ci
-      - name: 安装构建依赖（Linux）
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential patchelf file pkg-config flex bison \
-            libpcre2-dev zlib1g-dev libssl-dev libxml2-dev libcurl4-openssl-dev \
-            libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev \
-            libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
-            libevent-dev libargon2-dev libnghttp2-dev libgmp-dev \
-            libapr1-dev libaprutil1-dev
-      # Homebrew 缓存：25 个公式逐个安装是 macOS job 最慢的一段。
-      # 同时缓存前缀（Cellar）与下载缓存，命中后 brew install 基本是空操作。
-      - name: 计算 Homebrew 前缀（macOS）
-        if: runner.os == 'macOS'
+      - name: 计算 Homebrew 前缀
         id: brew
         run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
-      - name: 恢复 Homebrew 缓存（macOS）
-        if: runner.os == 'macOS'
+      - name: 恢复 Homebrew 缓存
         uses: actions/cache@v6
         with:
           path: |
@@ -159,63 +145,64 @@ jobs:
           key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/prebuilt.yml') }}
           restore-keys: |
             brew-${{ runner.os }}-${{ runner.arch }}-
-      - name: 按清单推导需要的 Homebrew 公式（macOS）
-        if: runner.os == 'macOS'
-        id: deps
+      - name: 安装本轮需要的全部公式
         run: |
-          FORMULAS="$(node packaging/deps.mjs --service ${{ matrix.service }})"
-          echo "formulas=$FORMULAS" >> "$GITHUB_OUTPUT"
-          echo "本服务需要：$FORMULAS"
-      - name: 安装构建依赖（macOS）
-        if: runner.os == 'macOS'
-        run: |
-          # brew install 默认就会把「已装但过期」的公式升级到最新
-          # （除非设置 HOMEBREW_NO_INSTALL_UPGRADE，我们没设），所以不需要额外 upgrade
-          brew install ${{ steps.deps.outputs.formulas }} || true
-      - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
-        if: runner.os == 'macOS'
-        run: |
-          # 注意：同名变量多次写 $GITHUB_ENV 只有最后一次生效，必须先在 shell 里累加再写一次
-          PKG_PATH=""
-          for f in ${{ steps.deps.outputs.formulas }}; do
-            prefix="$(brew --prefix "$f" 2>/dev/null || true)"
-            [ -n "$prefix" ] || continue
-            [ -d "$prefix/bin" ] && echo "$prefix/bin" >> "$GITHUB_PATH"
-            [ -d "$prefix/lib/pkgconfig" ] && PKG_PATH="${PKG_PATH:+$PKG_PATH:}$prefix/lib/pkgconfig"
-          done
-          if [ -n "$PKG_PATH" ]; then
-            echo "PKG_CONFIG_PATH=$PKG_PATH${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
-            echo "PKG_CONFIG_PATH=$PKG_PATH"
-          fi
-      - name: 获取规划文件（含模板变量与源码校验和）
-        uses: actions/download-artifact@v8
+          FORMULAS="$(node packaging/deps.mjs --services "${{ needs.plan.outputs.services }}")"
+          echo "预热：$FORMULAS"
+          brew install $FORMULAS || true
+          # 缓存会在 job 结束时自动保存，供后续构建 job 复用
+
+  build-macos:
+    name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
+    needs: [plan, warm-macos]
+    if: needs.plan.outputs.empty != 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix_macos) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # 只保留不影响「依赖新鲜度」的开关（不关自动更新）
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          name: plan
-          path: plan
-      - name: 检查规划文件
-        run: |
-          echo "工作区：$GITHUB_WORKSPACE"
-          ls -R "$GITHUB_WORKSPACE/plan"
-          test -f "$GITHUB_WORKSPACE/plan/plan.json"
-      - name: 构建免编译包
-        working-directory: packaging
-        run: |
-          node build.mjs \
-            --service ${{ matrix.service }} \
-            --version ${{ matrix.version }} \
-            --os ${{ matrix.target_os }} \
-            --arch ${{ matrix.arch }} \
-            --out dist \
-            --plan "${{ github.workspace }}/plan" \
-            --base-url ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
-      - uses: actions/upload-artifact@v7
+          node-version: 'lts/*'
+      - uses: ./.github/actions/build
         with:
-          name: prebuilt-${{ matrix.service }}-${{ matrix.version }}-${{ matrix.target_os }}-${{ matrix.arch }}
-          path: packaging/dist/*
-          if-no-files-found: error
+          service: ${{ matrix.service }}
+          version: ${{ matrix.version }}
+          target_os: ${{ matrix.target_os }}
+          arch: ${{ matrix.arch }}
+          base_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+
+  build:
+    name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
+    needs: plan
+    if: needs.plan.outputs.empty != 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix_other) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - uses: ./.github/actions/build
+        with:
+          service: ${{ matrix.service }}
+          version: ${{ matrix.version }}
+          target_os: ${{ matrix.target_os }}
+          arch: ${{ matrix.arch }}
+          base_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
 
   publish:
-    needs: [plan, build]
+    needs: [plan, build-macos, build]
     # 部分构建失败也要把成功的产物发出去（否则一次失败会让整轮白跑）
     if: ${{ !cancelled() && needs.plan.outputs.empty != 'true' }}
     runs-on: ubuntu-latest
