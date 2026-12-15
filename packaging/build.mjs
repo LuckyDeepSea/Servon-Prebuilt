@@ -24,6 +24,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  lstatSync,
   realpathSync,
   rmSync,
   statSync,
@@ -407,6 +408,37 @@ for (const step of manifest.build.steps) {
   }
 }
 
+/** 符号链接不处理（目标文件会单独处理，避免重复改写）。 */
+const isSymlink = (file) => {
+  try {
+    return lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * 只对「可执行文件 / 共享库」做重定位：
+ * 目标文件（.o）、静态库（.a）、core dump 等 patchelf / install_name_tool 都不支持
+ * （patchelf 会报 `wrong ELF type`）。
+ */
+const binaryKind = (file) => {
+  const out = spawnSync('file', ['-b', file], { encoding: 'utf8' }).stdout ?? '';
+  if (out.includes('ELF')) {
+    if (out.includes('relocatable')) return null;
+    if (out.includes('shared object')) return 'shared';
+    if (out.includes('executable')) return 'exec';
+    return null;
+  }
+  if (out.includes('Mach-O')) {
+    if (out.includes('object')) return null; // .o
+    if (out.includes('dynamically linked shared library') || out.includes('bundle')) return 'shared';
+    if (out.includes('executable')) return 'exec';
+    return null;
+  }
+  return null;
+};
+
 /** 必须与宿主保持一致的核心库：glibc / 动态加载器 / libstdc++ / libgcc。 */
 const CORE_SYSTEM_LIBS = [
   /^libc\.so/,
@@ -432,10 +464,7 @@ if (!dryRun) {
 
   if (os === 'darwin') {
     console.log('  收集动态库并改写 install_name…');
-    const binaries = walk(prefix).filter((file) => {
-      const out = spawnSync('file', ['-b', file], { encoding: 'utf8' }).stdout ?? '';
-      return out.includes('Mach-O');
-    });
+    const binaries = walk(prefix).filter((file) => !isSymlink(file) && binaryKind(file));
     const copied = new Set();
     for (const bin of binaries) {
       const deps = (spawnSync('otool', ['-L', bin], { encoding: 'utf8' }).stdout ?? '')
@@ -467,8 +496,7 @@ if (!dryRun) {
     console.log('  收集动态库并改写 rpath…');
     const copied = new Set();
     for (const bin of walk(prefix)) {
-      const out = spawnSync('file', ['-b', bin], { encoding: 'utf8' }).stdout ?? '';
-      if (!out.includes('ELF')) continue;
+      if (isSymlink(bin) || !binaryKind(bin)) continue;
       const deps = (spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '')
         .split('\n')
         .map((line) => line.trim())
