@@ -194,13 +194,21 @@ if (platform.skip_build) {
   process.exit(0);
 }
 
-// 模板变量没给全就直接失败（否则会拼出 `pub/ruby//ruby-x.tar.gz` 这种 404 地址）
-const unresolved = (value) => /\{[a-z_]+\}/.test(value);
-const sourceProbe = expand(platform.url, { ...vars, source: manifest.sources?.[0]?.base ?? '' });
-if (unresolved(sourceProbe)) {
-  const missing = [...new Set([...sourceProbe.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]))];
+// 模板变量没给全就直接失败——必须在展开前检查：expand() 会把缺失变量替换成空串，
+// 之后才查就查不出来了（会拼出 `pub/ruby//ruby-x.tar.gz` 这种 404 地址）
+const placeholders = (template) =>
+  [...String(template ?? '').matchAll(/\{([a-z_]+)\}/g)].map((match) => match[1]);
+const available = new Set([...Object.keys(vars), 'source']);
+const missingVars = [
+  ...new Set(
+    [platform.url, platform.sha256, platform.checksum_url]
+      .flatMap(placeholders)
+      .filter((name) => !available.has(name)),
+  ),
+];
+if (missingVars.length > 0) {
   throw new Error(
-    `平台模板 ${platformKey} 引用了未提供的变量：${missing.join('、')}（清单 ${service}.toml 的 vars 或 plan.json 里补上）`,
+    `平台模板 ${platformKey} 引用了未提供的变量：${missingVars.join('、')}（在清单 ${service}.toml 的 vars 或 plan.json 里补上）`,
   );
 }
 
