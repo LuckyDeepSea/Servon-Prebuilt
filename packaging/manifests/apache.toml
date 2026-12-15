@@ -56,8 +56,10 @@ status = "stable"
 [build]
 requires = ["cc", "make", "apr-1-config", "apu-1-config"]
 # mod_ssl / mod_http2 需要 OpenSSL；mod_rewrite 等需要 PCRE2；APR 头文件
-# httpd mod_ssl 支持 OpenSSL 4
-brew_formulas = { openssl = "openssl@4" }
+# 统一用 openssl@3（LTS，EOL 2030-04）：所有版本都能编。
+# OpenSSL 4 只 backport 到 PHP 8.4/8.5，Ruby 也没适配（ASN1_STRING 变 opaque），
+# 而 4.1 只支持到 2027-11；产物会打包这些库，用哪版不影响能否安装。
+brew_formulas = { openssl = "openssl@3" }
 requires_libs = ["openssl/opensslv.h", "pcre2.h", "apr-1.0/apr.h", "nghttp2/nghttp2.h"]
 notes = "源码构建需要 APR / APR-Util / PCRE2 开发库；这是扩展槽位，MVP 阶段建议优先使用 Nginx 或 Caddy"
 

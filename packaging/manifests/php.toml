@@ -85,7 +85,9 @@ probe_prefixes = [{ var = "iconv_prefix", header = "iconv.h", brew = "libiconv" 
 # 按 configure 启用的模块逐项探测开发库（缺失时构建前即报错并列出缺什么）
 # OpenSSL 4 的兼容修复只 backport 到 PHP 8.4/8.5，8.3 及更老版本会编译失败，
 # 所以固定用 openssl@3（LTS，EOL 2030-04；4.1 只到 2027-11）。
-# 若只构建 PHP >= 8.4，可改成 openssl@4。
+# 统一用 openssl@3（LTS，EOL 2030-04）：所有版本都能编。
+# OpenSSL 4 只 backport 到 PHP 8.4/8.5，Ruby 也没适配（ASN1_STRING 变 opaque），
+# 而 4.1 只支持到 2027-11；产物会打包这些库，用哪版不影响能否安装。
 brew_formulas = { openssl = "openssl@3" }
 requires_libs = [
   "libxml/parser.h",

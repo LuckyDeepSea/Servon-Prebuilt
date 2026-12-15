@@ -56,7 +56,9 @@ vars = { series = "3.4" }
 [build]
 requires = ["cc", "make"]
 # rubygems / bundler 需要 zlib 与 OpenSSL；psych 需要 libyaml（缺失时构建前即报错）
-# OpenSSL 4 把 ASN1_STRING 改成 opaque，Ruby 的 openssl 扩展尚未适配
+# 统一用 openssl@3（LTS，EOL 2030-04）：所有版本都能编。
+# OpenSSL 4 只 backport 到 PHP 8.4/8.5，Ruby 也没适配（ASN1_STRING 变 opaque），
+# 而 4.1 只支持到 2027-11；产物会打包这些库，用哪版不影响能否安装。
 brew_formulas = { openssl = "openssl@3" }
 requires_libs = ["zlib.h", "openssl/opensslv.h", "yaml.h"]
 notes = "源码构建需要 OpenSSL、libyaml、zlib 等开发库"

@@ -7,10 +7,10 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** 头文件首段 / 工具名 → Homebrew 公式名（很多库 keg-only 且带版本后缀）。 */
 export const BREW_FORMULA = {
-  // 显式优先 openssl@4（brew 的 @4 公式跟随 4.x 线，当前是 4.1.1，最新）：
-  // 它本来就是 apr-util / curl / libevent / nghttp2 的依赖，不用额外编译；
-  // 不写无版本号的 `openssl`（那是 brew 的别名，指向哪一版不确定）
-  openssl: ['openssl@4', 'openssl', 'openssl@3'],
+  // 默认用 openssl@3（LTS，EOL 2030-04）：所有服务、所有版本都兼容。
+  // OpenSSL 4 只支持到 2027-11，且 PHP < 8.4 / Ruby 尚未适配；
+  // 清单可用 `build.brew_formulas` 单独覆盖。
+  openssl: ['openssl@3', 'openssl'],
   libxml: ['libxml2'],
   'libxml2-config': ['libxml2'],
   unicode: ['icu4c'],
