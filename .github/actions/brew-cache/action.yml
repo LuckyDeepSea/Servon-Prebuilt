@@ -1,0 +1,20 @@
+name: 恢复 Homebrew 缓存
+description: 计算 brew 前缀并恢复缓存（预热 job 与构建 job 共用）
+
+runs:
+  using: composite
+  steps:
+    - name: 计算 Homebrew 前缀
+      id: brew
+      shell: bash
+      run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
+    - name: 恢复缓存
+      uses: actions/cache@v6
+      with:
+        path: |
+          ${{ steps.brew.outputs.prefix }}
+          ~/Library/Caches/Homebrew
+        # key 覆盖所有会影响「装哪些公式」的文件：改了依赖清单或推导脚本就换缓存
+        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/prebuilt.yml', '.github/actions/build/action.yml', 'packaging/deps.mjs', 'packaging/manifests/*.toml') }}
+        restore-keys: |
+          brew-${{ runner.os }}-${{ runner.arch }}-

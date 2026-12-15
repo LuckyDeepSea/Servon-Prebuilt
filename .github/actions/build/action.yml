@@ -39,21 +39,9 @@ runs:
           libapr1-dev libaprutil1-dev
 
     # Homebrew 缓存：命中后 brew install 基本是空操作（预热 job 已把公式装好）
-    - name: 计算 Homebrew 前缀（macOS）
-      if: runner.os == 'macOS'
-      id: brew
-      shell: bash
-      run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
     - name: 恢复 Homebrew 缓存（macOS）
       if: runner.os == 'macOS'
-      uses: actions/cache@v6
-      with:
-        path: |
-          ${{ steps.brew.outputs.prefix }}
-          ~/Library/Caches/Homebrew
-        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/prebuilt.yml') }}
-        restore-keys: |
-          brew-${{ runner.os }}-${{ runner.arch }}-
+      uses: ./.github/actions/brew-cache
     - name: 按清单推导需要的 Homebrew 公式（macOS）
       if: runner.os == 'macOS'
       id: deps

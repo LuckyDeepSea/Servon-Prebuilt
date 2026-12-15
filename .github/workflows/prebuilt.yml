@@ -138,18 +138,8 @@ jobs:
       - name: 安装流水线依赖
         working-directory: packaging
         run: npm ci
-      - name: 计算 Homebrew 前缀
-        id: brew
-        run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
       - name: 恢复 Homebrew 缓存
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ steps.brew.outputs.prefix }}
-            ~/Library/Caches/Homebrew
-          key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/prebuilt.yml') }}
-          restore-keys: |
-            brew-${{ runner.os }}-${{ runner.arch }}-
+        uses: ./.github/actions/brew-cache
       - name: 安装本轮需要的全部公式
         run: |
           FORMULAS="$(node packaging/deps.mjs --services "${{ needs.plan.outputs.services }}")"
