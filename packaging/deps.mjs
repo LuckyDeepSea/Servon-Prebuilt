@@ -11,13 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import {
-  BREW_FORMULA,
-  MACOS_SYSTEM_LIBS,
-  SERVICE_FORMULA_OVERRIDES,
-  parseArgs,
-  resolveManifestDir,
-} from './common.mjs';
+import { BREW_FORMULA, MACOS_SYSTEM_LIBS, parseArgs, resolveManifestDir } from './common.mjs';
 
 /** 清单的 requires_libs / requires 没表达、但 configure 确实需要的公式 */
 const EXTRA = {
@@ -48,13 +42,14 @@ const manifests = services.map((id) => {
 }).filter(Boolean);
 
 const formulas = new Set(['pkg-config']); // 探测与 configure 都要用
-const add = (name, service) => {
+const add = (name, build, service) => {
   // 头文件可能是 `openssl/opensslv.h`（取首段）或 `pcre2.h`（去掉扩展名）
   const key = String(name).split('/')[0].replace(/\.h$/, '');
   if (MACOS_SYSTEM_LIBS.has(key)) return;
-  // 服务级覆盖优先（如 ruby 固定用 openssl@3）
-  const mapped = SERVICE_FORMULA_OVERRIDES[service]?.[key] ?? BREW_FORMULA[key];
-  if (!mapped) {
+  // 清单显式指定的公式优先（`build.brew_formulas`，如 ruby 固定 openssl@3）
+  const explicit = build.brew_formulas?.[key];
+  const mapped = explicit ? [explicit] : BREW_FORMULA[key];
+  if (!explicit && !mapped) {
     console.error(`  ⚠ ${service}：${name} 没有公式映射，按原名尝试 brew install ${key}`);
   }
   formulas.add((mapped ?? [key])[0]);
@@ -63,9 +58,10 @@ const add = (name, service) => {
 for (const manifest of manifests) {
   const build = manifest.build ?? {};
   const service = manifest.id;
-  for (const header of build.requires_libs ?? []) add(header, service);
+  for (const header of build.requires_libs ?? []) add(header, build, service);
   for (const tool of build.requires ?? []) {
-    const mapped = SERVICE_FORMULA_OVERRIDES[service]?.[tool] ?? BREW_FORMULA[tool];
+    const explicit = build.brew_formulas?.[tool];
+    const mapped = explicit ? [explicit] : BREW_FORMULA[tool];
     if (mapped) formulas.add(mapped[0]);
   }
   for (const item of build.probe_prefixes ?? []) formulas.add(item.brew);

@@ -56,6 +56,8 @@ vars = { series = "3.4" }
 [build]
 requires = ["cc", "make"]
 # rubygems / bundler 需要 zlib 与 OpenSSL；psych 需要 libyaml（缺失时构建前即报错）
+# OpenSSL 4 把 ASN1_STRING 改成 opaque，Ruby 的 openssl 扩展尚未适配
+brew_formulas = { openssl = "openssl@3" }
 requires_libs = ["zlib.h", "openssl/opensslv.h", "yaml.h"]
 notes = "源码构建需要 OpenSSL、libyaml、zlib 等开发库"
 

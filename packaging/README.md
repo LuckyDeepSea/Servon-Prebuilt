@@ -70,6 +70,7 @@ redis 8.12.2、ruby 4.0.10、memcached 1.6.47 —— 7 个需要源码构建的�
 | `build.requires` | 构建工具预检（缺失即失败） | `which` 检查；可用 `overrides.json` 的 `skip_requires` 放宽 |
 | `build.requires_libs` | 头文件探测，注入 `<库名>_prefix` | 含多架构 / 版本化 include 目录与 brew 公式映射 |
 | `build.probe_prefixes` | 只认 Homebrew 公式的前缀（如 macOS 的 libiconv） | 校验头文件存在后才注入 |
+| `build.brew_formulas` | 显式指定 `requires_libs` 的 brew 公式（`头文件首段 -> 公式名`） | 清单声明优先于默认映射；解决版本化公式（`openssl@3` / `openssl@4`）指向不确定的问题 |
 | `?if:<var>:<arg>` | 条件参数 | 展开前校验，下载地址变量缺失即失败 |
 | `?if:jobs:-j{jobs}` | 并行度 | `min(核数, 内存GiB/2)`，上限 8 |
 | `sha256 = "{version_sha}"` | 版本级校验和 | 由 plan 传入的 `sha256` 注入 |

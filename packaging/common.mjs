@@ -30,17 +30,6 @@ export const BREW_FORMULA = {
   nghttp2: ['nghttp2'],
 };
 
-/**
- * 个别服务对公式有特殊要求。
- *
- * OpenSSL 4 把 ASN1_STRING 改成 opaque，Ruby 的 openssl 扩展尚未适配
- * （Debian #1137597：ruby3.3 FTBFS with openssl 4.0），所以 ruby 固定用 openssl@3。
- * PHP（8.4+ 已 backport 修复）、nginx、Apache httpd 都能对着 OpenSSL 4 编译。
- */
-export const SERVICE_FORMULA_OVERRIDES = {
-  ruby: { openssl: ['openssl@3', 'openssl'] },
-};
-
 /** macOS 系统自带、不需要 brew 的库（装了反而会盖掉系统版本）。 */
 export const MACOS_SYSTEM_LIBS = new Set(['zlib', 'sqlite3']);
 
