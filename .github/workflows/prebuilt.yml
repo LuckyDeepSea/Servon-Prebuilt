@@ -57,6 +57,7 @@ jobs:
     outputs:
       matrix_macos: ${{ steps.plan.outputs.matrix_macos }}
       matrix_other: ${{ steps.plan.outputs.matrix_other }}
+      warm_matrix: ${{ steps.plan.outputs.warm_matrix }}
       services: ${{ steps.plan.outputs.services }}
       empty: ${{ steps.plan.outputs.empty }}
     steps:
@@ -114,16 +115,11 @@ jobs:
   warm-macos:
     name: "🔥 预热 Homebrew（${{ matrix.label }}）"
     needs: plan
-    # 只有本轮确实有 macOS 任务才预热（空矩阵会让 job 直接报错）
-    if: needs.plan.outputs.matrix_macos != '{"include":[]}'
+    # plan 只列出本轮真正有任务的架构（空矩阵会让 job 直接报错）
+    if: needs.plan.outputs.warm_matrix != '{"include":[]}'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - label: arm64
-            runner: ${{ github.event.inputs.macos_arm64_runner || 'macos-26' }}
-          - label: x64
-            runner: ${{ github.event.inputs.macos_x64_runner || 'macos-26-intel' }}
+      matrix: ${{ fromJSON(needs.plan.outputs.warm_matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
@@ -150,7 +146,8 @@ jobs:
   build-macos:
     name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
     needs: [plan, warm-macos]
-    if: needs.plan.outputs.matrix_macos != '{"include":[]}'
+    # 预热失败也照常构建（构建 job 自己会 brew install），不因预热失败而整体跳过
+    if: ${{ !cancelled() && needs.plan.outputs.matrix_macos != '{"include":[]}' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix_macos) }}

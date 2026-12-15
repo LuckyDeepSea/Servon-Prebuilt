@@ -295,9 +295,19 @@ const macosJobs = jobs.filter((job) => job.target_os === 'darwin');
 const otherJobs = jobs.filter((job) => job.target_os !== 'darwin');
 const services = [...new Set(jobs.map((job) => job.service))].sort();
 
+// 只预热本轮真正有任务的架构（Intel 预热最慢，没任务就别白跑）
+const warm = [];
+if (macosJobs.some((job) => job.arch === 'arm64')) {
+  warm.push({ label: 'arm64', runner: MACOS_ARM64_RUNNER });
+}
+if (macosJobs.some((job) => job.arch === 'x64')) {
+  warm.push({ label: 'x64', runner: MACOS_X64_RUNNER });
+}
+
 const result = {
   macos: { include: macosJobs },
   other: { include: otherJobs },
+  warm: { include: warm },
   services: services.join(','),
   empty: jobs.length === 0,
 };
@@ -308,6 +318,7 @@ if (process.env.GITHUB_OUTPUT) {
   const lines = [
     `matrix_macos=${JSON.stringify(result.macos)}`,
     `matrix_other=${JSON.stringify(result.other)}`,
+    `warm_matrix=${JSON.stringify(result.warm)}`,
     `services=${result.services}`,
     `empty=${result.empty}`,
   ];
