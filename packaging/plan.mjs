@@ -295,22 +295,17 @@ const macosJobs = jobs.filter((job) => job.target_os === 'darwin');
 const otherJobs = jobs.filter((job) => job.target_os !== 'darwin');
 const services = [...new Set(jobs.map((job) => job.service))].sort();
 
-// 只预热本轮真正有任务的架构（Intel 预热最慢，没任务就别白跑）
-const warm = [];
-if (macosJobs.some((job) => job.arch === 'arm64')) {
-  warm.push({ label: 'arm64', runner: MACOS_ARM64_RUNNER });
-}
-if (macosJobs.some((job) => job.arch === 'x64')) {
-  warm.push({ label: 'x64', runner: MACOS_X64_RUNNER });
-}
+// macOS 按架构拆成两个矩阵：arm64 预热很快（bottle 现成），不必等 Intel（要源码编译）
+const macosArm = macosJobs.filter((job) => job.arch === 'arm64');
+const macosX64 = macosJobs.filter((job) => job.arch === 'x64');
 
 // 预热 job 要按「服务@版本」推导公式（清单的 brew_formula_rules 是按版本区间的）
 const targets = [...new Set(jobs.map((job) => `${job.service}@${job.version}`))].sort();
 
 const result = {
-  macos: { include: macosJobs },
+  macos_arm64: { include: macosArm },
+  macos_x64: { include: macosX64 },
   other: { include: otherJobs },
-  warm: { include: warm },
   services: services.join(','),
   targets: targets.join(','),
   empty: jobs.length === 0,
@@ -320,9 +315,9 @@ process.stdout.write(JSON.stringify(result));
 // 在 GitHub Actions 里直接写 job outputs，省得 workflow 再解析 stdout
 if (process.env.GITHUB_OUTPUT) {
   const lines = [
-    `matrix_macos=${JSON.stringify(result.macos)}`,
+    `matrix_macos_arm64=${JSON.stringify(result.macos_arm64)}`,
+    `matrix_macos_x64=${JSON.stringify(result.macos_x64)}`,
     `matrix_other=${JSON.stringify(result.other)}`,
-    `warm_matrix=${JSON.stringify(result.warm)}`,
     `services=${result.services}`,
     `targets=${result.targets}`,
     `empty=${result.empty}`,

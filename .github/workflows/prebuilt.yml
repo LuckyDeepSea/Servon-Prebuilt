@@ -61,9 +61,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      matrix_macos: ${{ steps.plan.outputs.matrix_macos }}
+      matrix_macos_arm64: ${{ steps.plan.outputs.matrix_macos_arm64 }}
+      matrix_macos_x64: ${{ steps.plan.outputs.matrix_macos_x64 }}
       matrix_other: ${{ steps.plan.outputs.matrix_other }}
-      warm_matrix: ${{ steps.plan.outputs.warm_matrix }}
       services: ${{ steps.plan.outputs.services }}
       targets: ${{ steps.plan.outputs.targets }}
       empty: ${{ steps.plan.outputs.empty }}
@@ -103,7 +103,7 @@ jobs:
           else
             echo "未找到已发布索引，本轮不跳过任何版本"
           fi
-          # plan.mjs 会直接把 matrix_macos / matrix_other / services / empty 写进 $GITHUB_OUTPUT
+          # plan.mjs 会直接把 matrix_macos_arm64 / matrix_macos_x64 / matrix_other / targets / empty 写进 $GITHUB_OUTPUT
           node plan.mjs "${ARGS[@]}" >/dev/null 2>plan.log
           cat plan.log
           # 规划文件必须生成，否则 build 阶段拿不到模板变量
@@ -116,21 +116,17 @@ jobs:
             packaging/plan.log
             packaging/plan.json
 
-  # 预热 Homebrew：把本轮涉及的所有公式一次装好并写入缓存，
-  # 后续所有 macOS 构建 job 命中缓存后 brew install 近似空操作。
-  # （Intel macOS 26 已无 bottle，brew 要源码编译公式，这一段最慢，最值得复用）
-  warm-macos:
-    name: "🔥 预热 Homebrew（${{ matrix.label }}）"
+  # 预热 Homebrew：把本轮涉及的所有公式一次装好并写入缓存，后续同架构的构建 job 直接复用。
+  # arm64 有 bottle（很快），Intel 没有（要源码编译，很慢）——拆成两个 job，arm64 不用等 Intel。
+  warm-macos-arm64:
+    name: "🔥 预热 Homebrew（arm64）"
     needs: plan
-    # plan 只列出本轮真正有任务的架构（空矩阵会让 job 直接报错）
-    if: needs.plan.outputs.warm_matrix != '{"include":[]}'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.warm_matrix) }}
-    runs-on: ${{ matrix.runner }}
+    if: needs.plan.outputs.matrix_macos_arm64 != '{"include":[]}'
+    runs-on: ${{ github.event.inputs.macos_arm64_runner || 'macos-26' }}
     # Intel macOS 26 没有 bottle，brew 要源码编译 30+ 个公式（icu4c/openssl 各 5~10 分钟），留足余量
     timeout-minutes: 180
     env:
+      # 只保留不影响「依赖新鲜度」的开关（不关自动更新）
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       HOMEBREW_NO_ENV_HINTS: '1'
       HOMEBREW_NO_ANALYTICS: '1'
@@ -139,26 +135,67 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-      - name: 安装流水线依赖
-        working-directory: packaging
-        run: npm ci
-      - name: 恢复 Homebrew 缓存
-        uses: ./.github/actions/brew-cache
-      - name: 安装本轮需要的全部公式
-        run: |
-          FORMULAS="$(node packaging/deps.mjs --targets "${{ needs.plan.outputs.targets }}")"
-          echo "预热：$FORMULAS"
-          brew install $FORMULAS || true
-          # 缓存会在 job 结束时自动保存，供后续构建 job 复用
+      - uses: ./.github/actions/warm-brew
+        with:
+          targets: ${{ needs.plan.outputs.targets }}
 
-  build-macos:
-    name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
-    needs: [plan, warm-macos]
+  warm-macos-x64:
+    name: "🔥 预热 Homebrew（x64）"
+    needs: plan
+    if: needs.plan.outputs.matrix_macos_x64 != '{"include":[]}'
+    runs-on: ${{ github.event.inputs.macos_x64_runner || 'macos-26-intel' }}
+    # Intel macOS 26 没有 bottle，brew 要源码编译 30+ 个公式（icu4c/openssl 各 5~10 分钟），留足余量
+    timeout-minutes: 180
+    env:
+      # 只保留不影响「依赖新鲜度」的开关（不关自动更新）
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - uses: ./.github/actions/warm-brew
+        with:
+          targets: ${{ needs.plan.outputs.targets }}
+
+  build-macos-arm64:
+    name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · macos-arm64"
+    needs: [plan, warm-macos-arm64]
     # 预热失败也照常构建（构建 job 自己会 brew install），不因预热失败而整体跳过
-    if: ${{ !cancelled() && needs.plan.outputs.matrix_macos != '{"include":[]}' }}
+    if: ${{ !cancelled() && needs.plan.outputs.matrix_macos_arm64 != '{"include":[]}' }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix_macos) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix_macos_arm64) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # 只保留不影响「依赖新鲜度」的开关（不关自动更新）
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - uses: ./.github/actions/build
+        with:
+          service: ${{ matrix.service }}
+          version: ${{ matrix.version }}
+          target_os: ${{ matrix.target_os }}
+          arch: ${{ matrix.arch }}
+          base_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+
+  build-macos-x64:
+    name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · macos-x64"
+    needs: [plan, warm-macos-x64]
+    # 预热失败也照常构建（构建 job 自己会 brew install），不因预热失败而整体跳过
+    if: ${{ !cancelled() && needs.plan.outputs.matrix_macos_x64 != '{"include":[]}' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix_macos_x64) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -202,7 +239,7 @@ jobs:
           base_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
 
   publish:
-    needs: [plan, build-macos, build]
+    needs: [plan, build-macos-arm64, build-macos-x64, build]
     # 部分构建失败也要把成功的产物发出去（否则一次失败会让整轮白跑）
     if: ${{ !cancelled() && needs.plan.outputs.empty != 'true' }}
     runs-on: ubuntu-latest

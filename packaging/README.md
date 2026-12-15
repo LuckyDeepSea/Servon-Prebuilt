@@ -136,12 +136,15 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 ## 构建矩阵（CI）
 
 ```text
-plan          自动发现 → matrix_macos / matrix_other / warm_matrix / services
- ├─ warm-macos   每个架构一个：装本轮需要的全部 brew 公式 → 写缓存
- ├─ build-macos  等预热完成 → 命中缓存 → 构建
- └─ build        Linux / Windows（不等预热）
-publish         合并索引 → 上传 Release → 端到端校验
+plan               自动发现 → matrix_macos_arm64 / matrix_macos_x64 / matrix_other / targets
+ ├─ warm-macos-arm64 ─→ build-macos-arm64   （arm64 有 bottle，预热很快）
+ ├─ warm-macos-x64   ─→ build-macos-x64     （Intel 无 bottle，要源码编译，慢）
+ └─ build                                  （Linux / Windows，不等预热）
+publish            合并索引 → 上传 Release → 端到端校验
 ```
+
+**预热按架构拆开**：arm64 预热完就能开始构建，不用等 Intel 那几十分钟。
+预热 job 会装本轮所有「服务@版本」需要的公式并集，结束时由 `actions/cache` 自动写回。
 
 - **runner**：macOS `macos-26-intel`（x64）/ `macos-26`（arm64）；Linux `ubuntu-latest` / `ubuntu-26.04-arm`。
   Windows 平台都是官方预编译（`skip_build`）或清单未声明，**不会排构建 job**。

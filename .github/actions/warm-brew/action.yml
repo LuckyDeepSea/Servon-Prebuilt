@@ -1,0 +1,26 @@
+name: 预热 Homebrew
+description: 恢复缓存并安装本轮需要的全部 brew 公式（结束时由 actions/cache 自动写回）
+
+inputs:
+  targets:
+    description: "服务@版本 列表（逗号分隔）"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: 安装流水线依赖
+      shell: bash
+      working-directory: packaging
+      run: npm ci
+
+    - name: 恢复 Homebrew 缓存
+      uses: ./.github/actions/brew-cache
+
+    - name: 安装本轮需要的全部公式
+      shell: bash
+      run: |
+        FORMULAS="$(node packaging/deps.mjs --targets "${{ inputs.targets }}")"
+        echo "预热：$FORMULAS"
+        # brew install 默认就会把「已装但过期」的公式升级到最新
+        brew install $FORMULAS || true
