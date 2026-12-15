@@ -133,9 +133,19 @@ jobs:
             libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
             libevent-dev libargon2-dev libnghttp2-dev libgmp-dev \
             libapr1-dev libaprutil1-dev
+      # Homebrew 缓存：25 个公式逐个安装是 macOS job 最慢的一段，命中缓存后只需几秒
+      - name: 恢复 Homebrew 缓存（macOS）
+        if: runner.os == 'macOS'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew
+          key: brew-${{ runner.os }}-${{ hashFiles('.github/workflows/prebuilt.yml') }}
+          restore-keys: |
+            brew-${{ runner.os }}-
       - name: 安装构建依赖（macOS）
         if: runner.os == 'macOS'
         run: |
+          # 缓存命中时这些公式已就位，brew install 会直接跳过
           brew install pkg-config pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
             libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp libiconv \
             apr apr-util || true
