@@ -73,7 +73,10 @@ label = "配置"
 program = "./configure"
 args = [
   "--prefix={prefix}",
-  "?if:openssl_prefix:--with-openssl={openssl_prefix}",
+  # `--with-openssl` 期望的是 OpenSSL **源码目录**（会自己编译一份），不能传已安装前缀。
+  # 链接系统 / Homebrew 的 OpenSSL 用 cc-opt / ld-opt。
+  "?if:openssl_prefix:--with-cc-opt=-I{openssl_prefix}/include",
+  "?if:openssl_prefix:--with-ld-opt=-L{openssl_prefix}/lib",
   "--with-http_ssl_module",
   "--with-http_v2_module",
   "--with-http_v3_module",
