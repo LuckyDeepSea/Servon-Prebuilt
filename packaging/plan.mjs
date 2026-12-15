@@ -304,11 +304,15 @@ if (macosJobs.some((job) => job.arch === 'x64')) {
   warm.push({ label: 'x64', runner: MACOS_X64_RUNNER });
 }
 
+// 预热 job 要按「服务@版本」推导公式（清单的 brew_formula_rules 是按版本区间的）
+const targets = [...new Set(jobs.map((job) => `${job.service}@${job.version}`))].sort();
+
 const result = {
   macos: { include: macosJobs },
   other: { include: otherJobs },
   warm: { include: warm },
   services: services.join(','),
+  targets: targets.join(','),
   empty: jobs.length === 0,
 };
 process.stdout.write(JSON.stringify(result));
@@ -320,6 +324,7 @@ if (process.env.GITHUB_OUTPUT) {
     `matrix_other=${JSON.stringify(result.other)}`,
     `warm_matrix=${JSON.stringify(result.warm)}`,
     `services=${result.services}`,
+    `targets=${result.targets}`,
     `empty=${result.empty}`,
   ];
   appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join('\n')}\n`);

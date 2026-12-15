@@ -64,13 +64,18 @@ notes = "stable 稳定版本"
 
 [build]
 requires = ["cc", "make", "pcre2-config"]
-# SSL/HTTP2/HTTP3 需要 OpenSSL；gzip 需要 zlib；rewrite 需要 PCRE2（缺失时构建前即报错）
-# 统一用 openssl@3（LTS，EOL 2030-04）：所有版本都能编。
-# OpenSSL 4 只 backport 到 PHP 8.4/8.5，Ruby 也没适配（ASN1_STRING 变 opaque），
-# 而 4.1 只支持到 2027-11；产物会打包这些库，用哪版不影响能否安装。
-brew_formulas = { openssl = "openssl@3" }
 requires_libs = ["openssl/opensslv.h", "zlib.h", "pcre2.h"]
 notes = "HTTP/3 需要 OpenSSL 3.x（--with-http_v3_module）；缺少依赖时 configure 会给出明确报错"
+
+# 按版本选 OpenSSL：较新版本支持 OpenSSL 4（HTTP/3 还需要它的 QUIC API），更老版本回退 @3
+[[build.brew_formula_rules]]
+lib = "openssl"
+min_version = "1.29"
+formula = "openssl@4"
+
+[[build.brew_formula_rules]]
+lib = "openssl"
+formula = "openssl@3"
 
 [[build.steps]]
 label = "配置"

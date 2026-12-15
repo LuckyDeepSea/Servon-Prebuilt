@@ -11,7 +11,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { BREW_FORMULA, MACOS_SYSTEM_LIBS, parseArgs, resolveManifestDir } from './common.mjs';
+import {
+  BREW_FORMULA,
+  MACOS_SYSTEM_LIBS,
+  parseArgs,
+  resolveBrewFormula,
+  resolveManifestDir,
+} from './common.mjs';
 
 /** 清单的 requires_libs / requires 没表达、但 configure 确实需要的公式 */
 const EXTRA = {
@@ -19,50 +25,59 @@ const EXTRA = {
 };
 
 const args = parseArgs();
-// --service 单个；--services a,b 取并集（缓存预热 job 用）
-const services = args.service
-  ? [args.service]
-  : String(args.services ?? '')
+// --service <id> [--version <v>]      单个目标
+// --targets a@1.0,b@2.0               多个目标取并集（缓存预热 job 用）
+const targets = args.service
+  ? [{ service: args.service, version: args.version ?? '' }]
+  : String(args.targets ?? '')
       .split(',')
       .map((item) => item.trim())
-      .filter(Boolean);
-if (services.length === 0) {
-  console.error('用法：node deps.mjs --service <id> | --services a,b');
+      .filter(Boolean)
+      .map((item) => {
+        const index = item.lastIndexOf('@');
+        return index > 0
+          ? { service: item.slice(0, index), version: item.slice(index + 1) }
+          : { service: item, version: '' };
+      });
+if (targets.length === 0) {
+  console.error('用法：node deps.mjs --service <id> [--version <v>] | --targets a@1.0,b@2.0');
   process.exit(1);
 }
 
 const manifestDir = resolveManifestDir(args);
-const manifests = services.map((id) => {
+const manifests = new Map();
+for (const { service } of targets) {
+  if (manifests.has(service)) continue;
   try {
-    return parseToml(readFileSync(join(manifestDir, `${id}.toml`), 'utf8'));
+    manifests.set(service, parseToml(readFileSync(join(manifestDir, `${service}.toml`), 'utf8')));
   } catch {
-    console.error(`  ⚠ 清单 ${id}.toml 不存在，已跳过`);
-    return null;
+    console.error(`  ⚠ 清单 ${service}.toml 不存在，已跳过`);
   }
-}).filter(Boolean);
+}
 
 const formulas = new Set(['pkg-config']); // 探测与 configure 都要用
-const add = (name, build, service) => {
-  // 头文件可能是 `openssl/opensslv.h`（取首段）或 `pcre2.h`（去掉扩展名）
-  const key = String(name).split('/')[0].replace(/\.h$/, '');
-  if (MACOS_SYSTEM_LIBS.has(key)) return;
-  // 清单显式指定的公式优先（`build.brew_formulas`，如 ruby 固定 openssl@3）
-  const explicit = build.brew_formulas?.[key];
-  const mapped = explicit ? [explicit] : BREW_FORMULA[key];
-  if (!explicit && !mapped) {
-    console.error(`  ⚠ ${service}：${name} 没有公式映射，按原名尝试 brew install ${key}`);
-  }
-  formulas.add((mapped ?? [key])[0]);
-};
 
-for (const manifest of manifests) {
+for (const { service, version } of targets) {
+  const manifest = manifests.get(service);
+  if (!manifest) continue;
   const build = manifest.build ?? {};
-  const service = manifest.id;
-  for (const header of build.requires_libs ?? []) add(header, build, service);
+
+  const pick = (name) => {
+    // 头文件可能是 `openssl/opensslv.h`（取首段）或 `pcre2.h`（去掉扩展名）
+    const key = String(name).split('/')[0].replace(/\.h$/, '');
+    if (MACOS_SYSTEM_LIBS.has(key)) return;
+    // 清单指定的公式优先（按版本区间 `brew_formula_rules` 或固定 `brew_formulas`）
+    const explicit = resolveBrewFormula(key, version, build);
+    if (!explicit && !BREW_FORMULA[key]) {
+      console.error(`  ⚠ ${service}：${name} 没有公式映射，按原名尝试 brew install ${key}`);
+    }
+    formulas.add(explicit ?? BREW_FORMULA[key]?.[0] ?? key);
+  };
+
+  for (const header of build.requires_libs ?? []) pick(header);
   for (const tool of build.requires ?? []) {
-    const explicit = build.brew_formulas?.[tool];
-    const mapped = explicit ? [explicit] : BREW_FORMULA[tool];
-    if (mapped) formulas.add(mapped[0]);
+    const formula = resolveBrewFormula(tool, version, build) ?? BREW_FORMULA[tool]?.[0];
+    if (formula) formulas.add(formula);
   }
   for (const item of build.probe_prefixes ?? []) formulas.add(item.brew);
   for (const formula of EXTRA[service] ?? []) formulas.add(formula);

@@ -32,7 +32,13 @@ import {
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { BREW_FORMULA, ROOT, parseArgs, resolveManifestDir } from './common.mjs';
+import {
+  BREW_FORMULA,
+  ROOT,
+  parseArgs,
+  resolveBrewFormula,
+  resolveManifestDir,
+} from './common.mjs';
 
 const args = parseArgs();
 const MANIFEST_DIR = resolveManifestDir(args);
@@ -140,7 +146,7 @@ const LIB_ROOTS = [
   '/opt/homebrew/opt/openssl@3/include',
 ];
 
-const probeLibs = (requiresLibs, brewFormulas) => {
+const probeLibs = (requiresLibs, build, version) => {
   const vars = {};
   const missing = [];
   // macOS 的系统头文件在 Xcode SDK 里，不在 /usr/include
@@ -153,8 +159,8 @@ const probeLibs = (requiresLibs, brewFormulas) => {
     // 注意：brew --prefix 对「未安装」的公式也会返回路径并成功，
     // 所以不能遇到第一个成功就 break——要把候选公式的根都收集起来，再靠头文件存在性判定
     const brewRoots = [];
-    // 清单显式指定的公式优先（`build.brew_formulas`）
-    const explicit = brewFormulas?.[name];
+    // 清单指定的公式优先（按版本区间 `brew_formula_rules` 或固定 `brew_formulas`）
+    const explicit = resolveBrewFormula(name, version, build);
     const candidates = explicit ? [explicit] : (BREW_FORMULA[name] ?? [name]);
     for (const formula of candidates) {
       const brew = spawnSync('brew', ['--prefix', formula], { encoding: 'utf8' });
@@ -370,10 +376,7 @@ for (const item of build.probe_prefixes ?? []) {
   console.log(`    额外前缀 ${item.var}=${prefix}（brew ${item.brew}）`);
 }
 
-const { vars: libVars, missing: missingLibs } = probeLibs(
-  build.requires_libs ?? [],
-  build.brew_formulas ?? {},
-);
+const { vars: libVars, missing: missingLibs } = probeLibs(build.requires_libs ?? [], build, version);
 Object.assign(libVars, extraVars);
 if (missingLibs.length > 0) {
   // 只告警：configure 自己会给出更准确的报错（macOS 的 SDK 头文件探测本就不可靠）

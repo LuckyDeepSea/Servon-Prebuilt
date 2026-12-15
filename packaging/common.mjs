@@ -82,6 +82,36 @@ export const toJsRegex = (pattern, flags = '') => {
 };
 
 /** 版本号按段比较（倒序：新的在前）。 */
+/** 版本比较：left < right（缺失段按 0 处理，与 Servon 端 version_less 一致）。 */
+export const versionLess = (left, right) => {
+  const parse = (value) =>
+    String(value)
+      .split(/[.\-+]/)
+      .map((part) => (/^\d+$/.test(part) ? Number(part) : 0));
+  const a = parse(left);
+  const b = parse(right);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const l = a[i] ?? 0;
+    const r = b[i] ?? 0;
+    if (l !== r) return l < r;
+  }
+  return false;
+};
+
+/**
+ * 解析某个库在指定版本下该用哪个 Homebrew 公式：
+ * 先看 `build.brew_formula_rules`（按版本区间，自上而下第一条命中），再看固定的 `build.brew_formulas`。
+ */
+export const resolveBrewFormula = (lib, version, build) => {
+  for (const rule of build?.brew_formula_rules ?? []) {
+    if (rule.lib !== lib) continue;
+    if (rule.min_version && versionLess(version, rule.min_version)) continue;
+    if (rule.max_version && versionLess(rule.max_version, version)) continue;
+    return rule.formula;
+  }
+  return build?.brew_formulas?.[lib] ?? null;
+};
+
 export const compareVersionsDesc = (a, b) => {
   const parse = (value) => String(value).split(/[.\-+]/).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
   const left = parse(a);

@@ -65,6 +65,7 @@ jobs:
       matrix_other: ${{ steps.plan.outputs.matrix_other }}
       warm_matrix: ${{ steps.plan.outputs.warm_matrix }}
       services: ${{ steps.plan.outputs.services }}
+      targets: ${{ steps.plan.outputs.targets }}
       empty: ${{ steps.plan.outputs.empty }}
     steps:
       - uses: actions/checkout@v7
@@ -145,7 +146,7 @@ jobs:
         uses: ./.github/actions/brew-cache
       - name: 安装本轮需要的全部公式
         run: |
-          FORMULAS="$(node packaging/deps.mjs --services "${{ needs.plan.outputs.services }}")"
+          FORMULAS="$(node packaging/deps.mjs --targets "${{ needs.plan.outputs.targets }}")"
           echo "预热：$FORMULAS"
           brew install $FORMULAS || true
           # 缓存会在 job 结束时自动保存，供后续构建 job 复用

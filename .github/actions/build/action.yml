@@ -47,7 +47,7 @@ runs:
       id: deps
       shell: bash
       run: |
-        FORMULAS="$(node packaging/deps.mjs --service ${{ inputs.service }})"
+        FORMULAS="$(node packaging/deps.mjs --service ${{ inputs.service }} --version ${{ inputs.version }})"
         echo "formulas=$FORMULAS" >> "$GITHUB_OUTPUT"
         echo "本服务需要：$FORMULAS"
     - name: 安装构建依赖（macOS）
