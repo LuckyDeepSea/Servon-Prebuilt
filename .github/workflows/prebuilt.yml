@@ -33,6 +33,10 @@ jobs:
       - name: 安装规划依赖
         working-directory: packaging
         run: npm install
+      - name: 拉取已发布索引（跳过已构建的版本）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download prebuilt -p index.json -D dist || true
       - name: 自动检测最新版本并生成构建矩阵
         id: plan
         working-directory: packaging
@@ -46,6 +50,7 @@ jobs:
           if [ -n "${{ github.event.inputs.services }}" ]; then
             ARGS="$ARGS --services ${{ github.event.inputs.services }}"
           fi
+          if [ -f dist/index.json ]; then ARGS="$ARGS --index dist/index.json"; fi
           MATRIX=$(node plan.mjs $ARGS 2>plan.log)
           cat plan.log
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
@@ -120,7 +125,8 @@ jobs:
 
   publish:
     needs: [plan, build]
-    if: needs.plan.outputs.empty != 'true'
+    # 部分构建失败也要把成功的产物发出去（否则一次失败会让整轮白跑）
+    if: ${{ !cancelled() && needs.plan.outputs.empty != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -130,11 +136,23 @@ jobs:
           path: assets
           pattern: prebuilt-*
           merge-multiple: false
-      - name: 合并各平台索引
+      - name: 拉取已发布索引（避免覆盖后丢失历史产物）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download prebuilt -p index.json -D existing || true
+      - name: 合并索引（已发布 + 本次构建）
         run: |
           node -e '
             const fs = require("fs");
             const merged = { schema: 1, updated_at: new Date().toISOString(), services: {} };
+            // 先放已发布的，再让本次构建覆盖同服务同版本同平台
+            const base = "existing/index.json";
+            if (fs.existsSync(base)) {
+              const old = JSON.parse(fs.readFileSync(base, "utf8"));
+              for (const [svc, versions] of Object.entries(old.services ?? {})) {
+                merged.services[svc] = JSON.parse(JSON.stringify(versions));
+              }
+            }
             for (const dir of fs.readdirSync("assets")) {
               const p = `assets/${dir}/index.json`;
               if (!fs.existsSync(p)) continue;
@@ -144,8 +162,11 @@ jobs:
                 for (const v of versions) {
                   const hit = list.find((x) => x.version === v.version);
                   if (hit) {
-                    const seen = new Set((hit.artifacts ?? []).map((a) => `${a.os}-${a.arch}`));
-                    hit.artifacts = [...(hit.artifacts ?? []), ...(v.artifacts ?? []).filter((a) => !seen.has(`${a.os}-${a.arch}`))];
+                    const incoming = v.artifacts ?? [];
+                    const keys = new Set(incoming.map((a) => `${a.os}-${a.arch}`));
+                    // 本次构建的产物覆盖同平台旧产物，其余平台保留
+                    hit.artifacts = [...(hit.artifacts ?? []).filter((a) => !keys.has(`${a.os}-${a.arch}`)), ...incoming];
+                    if (v.status) hit.status = v.status;
                   } else list.push(v);
                 }
               }

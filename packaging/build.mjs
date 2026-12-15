@@ -216,8 +216,14 @@ if (!dryRun) {
   console.log('  解压…');
   rmSync(src, { recursive: true, force: true });
   mkdirSync(src, { recursive: true });
-  // bsdtar（macOS / Linux / Windows 自带）通吃 tar.gz 与 zip
-  run('tar', ['-xf', tarball, '-C', src]);
+  // zip：优先 unzip（GNU tar 不认 zip），没有再用 bsdtar
+  if (tarball.endsWith('.zip')) {
+    const hasUnzip = spawnSync('which', ['unzip'], { encoding: 'utf8' }).status === 0;
+    if (hasUnzip) run('unzip', ['-q', tarball, '-d', src]);
+    else run('tar', ['-xf', tarball, '-C', src]);
+  } else {
+    run('tar', ['-xf', tarball, '-C', src]);
+  }
   // 多数源码包会多一层目录
   const inner = readdirSync(src);
   if (inner.length === 1 && statSync(join(src, inner[0])).isDirectory()) {
@@ -258,7 +264,16 @@ for (const step of manifest.build.steps) {
   const stepArgs = expandArgs(step.args ?? [], buildVars).filter((item) => !removeArgs.has(item));
   const cwd = step.cwd ? expand(step.cwd, buildVars) : src;
   console.log(`    · ${step.label ?? program}`);
-  run(program, stepArgs, { cwd, env: { ...process.env, ...(step.env ?? {}) } });
+  try {
+    run(program, stepArgs, { cwd, env: { ...process.env, ...(step.env ?? {}) } });
+  } catch (error) {
+    // 清单可声明某步失败不中断（如可选步骤）
+    if (step.ignore_exit_code) {
+      console.warn(`    ⚠ 步骤失败但清单允许忽略：${error.message.split('\n')[0]}`);
+      continue;
+    }
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------- 4. 可重定位：打包运行时库 + 改写 rpath
@@ -365,7 +380,8 @@ target.artifacts.push({
   sha256,
   skip_build: true,
   ...(minGlibc ? { min_glibc: minGlibc } : {}),
-  bin: manifest.bin ?? {},
+  // 平台模板的 bin 角色覆盖优先（与 Servon 端解析一致）
+  bin: { ...(manifest.bin ?? {}), ...(platform.bin ?? {}) },
 });
 if (!dryRun) writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);
 
