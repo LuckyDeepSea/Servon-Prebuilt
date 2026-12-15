@@ -80,19 +80,20 @@ jobs:
           LINUX_X64_RUNNER: ${{ github.event.inputs.linux_x64_runner || 'ubuntu-latest' }}
           LINUX_ARM_RUNNER: ${{ github.event.inputs.linux_arm_runner || 'ubuntu-26.04-arm' }}
         run: |
-          ARGS="--limit ${{ github.event.inputs.limit || '2' }}"
+          # 用数组传参：避免输入值被分词或注入
+          ARGS=(--limit "${{ github.event.inputs.limit || '2' }}")
           if [ -n "${{ github.event.inputs.services }}" ]; then
-            ARGS="$ARGS --services ${{ github.event.inputs.services }}"
+            ARGS+=(--services "${{ github.event.inputs.services }}")
           fi
           # 注意：本步骤在 packaging/ 下运行，而上面的索引下载在仓库根，必须用绝对路径
           INDEX="$GITHUB_WORKSPACE/dist/index.json"
           if [ -f "$INDEX" ]; then
-            ARGS="$ARGS --index $INDEX"
+            ARGS+=(--index "$INDEX")
             echo "已发布索引：$INDEX"
           else
             echo "未找到已发布索引，本轮不跳过任何版本"
           fi
-          MATRIX=$(node plan.mjs $ARGS 2>plan.log)
+          MATRIX=$(node plan.mjs "${ARGS[@]}" 2>plan.log)
           cat plan.log
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
           if [ "$MATRIX" = '{"include":[]}' ]; then
@@ -168,12 +169,18 @@ jobs:
       - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
         if: runner.os == 'macOS'
         run: |
+          # 注意：同名变量多次写 $GITHUB_ENV 只有最后一次生效，必须先在 shell 里累加再写一次
+          PKG_PATH=""
           for f in libxml2 apr apr-util openssl@3 icu4c libpq oniguruma libzip curl; do
             prefix="$(brew --prefix "$f" 2>/dev/null || true)"
             [ -n "$prefix" ] || continue
             [ -d "$prefix/bin" ] && echo "$prefix/bin" >> "$GITHUB_PATH"
-            [ -d "$prefix/lib/pkgconfig" ] && echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+            [ -d "$prefix/lib/pkgconfig" ] && PKG_PATH="${PKG_PATH:+$PKG_PATH:}$prefix/lib/pkgconfig"
           done
+          if [ -n "$PKG_PATH" ]; then
+            echo "PKG_CONFIG_PATH=$PKG_PATH${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+            echo "PKG_CONFIG_PATH=$PKG_PATH"
+          fi
       - name: 获取规划文件（含模板变量与源码校验和）
         uses: actions/download-artifact@v8
         with:
