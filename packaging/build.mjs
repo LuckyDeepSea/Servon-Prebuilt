@@ -341,7 +341,19 @@ if (absentTools.length > 0) {
   }
   console.warn(`  ⚠ ${message}（已放宽，继续构建）`);
 }
+// 额外前缀探测（与 Servon 端 probe_prefixes 一致）：只认 Homebrew 公式，探测不到就不注入
+const extraVars = {};
+for (const item of build.probe_prefixes ?? []) {
+  const probe = spawnSync('brew', ['--prefix', item.brew], { encoding: 'utf8' });
+  const prefix = (probe.stdout ?? '').trim();
+  if (probe.status !== 0 || !prefix) continue;
+  if (!existsSync(join(prefix, 'include', item.header))) continue;
+  extraVars[item.var] = prefix;
+  console.log(`    额外前缀 ${item.var}=${prefix}（brew ${item.brew}）`);
+}
+
 const { vars: libVars, missing: missingLibs } = probeLibs(build.requires_libs ?? []);
+Object.assign(libVars, extraVars);
 if (missingLibs.length > 0) {
   // 只告警：configure 自己会给出更准确的报错（macOS 的 SDK 头文件探测本就不可靠）
   console.warn(`  ⚠ 未探测到开发库头文件：${missingLibs.join('、')}（若 configure 失败请补装 *-dev / brew 包）`);

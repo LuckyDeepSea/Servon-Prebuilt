@@ -19,19 +19,5 @@
         "--with-http_v3_module"
       ]
     }
-  },
-  "php": {
-    "macos-aarch64": {
-      "_原因": "macOS 的 iconv 在 libSystem 里，PHP 的 configure 探测不到，需要 brew 的 libiconv 并显式给前缀",
-      "add": [
-        "--with-iconv=brew:libiconv"
-      ]
-    },
-    "macos-x86_64": {
-      "_原因": "macOS 的 iconv 在 libSystem 里，PHP 的 configure 探测不到，需要 brew 的 libiconv 并显式给前缀",
-      "add": [
-        "--with-iconv=brew:libiconv"
-      ]
-    }
   }
 }

@@ -80,6 +80,8 @@ sha256 = "deffc88c60fcfb99f683a9f6689e9c91cf41b7cba50bd5f01a232a98c27f2cd4"
 [build]
 # libxml2 2.14+（Ubuntu 26.04 起）不再提供 libxml2-config；PHP 8 的 configure 用 pkg-config
 requires = ["cc", "make", "pkg-config"]
+# macOS 需要 brew 的 libiconv（探测不到就不注入，Linux 不受影响）
+probe_prefixes = [{ var = "iconv_prefix", header = "iconv.h", brew = "libiconv" }]
 # 按 configure 启用的模块逐项探测开发库（缺失时构建前即报错并列出缺什么）
 requires_libs = [
   "libxml/parser.h",
@@ -113,6 +115,8 @@ args = [
   "--with-zip",
   "--enable-intl",
   "--enable-gd",
+  # macOS 的 iconv 在 libSystem 里，configure 探测不到；brew 的 libiconv 存在时才加这个参数
+  "?if:iconv_prefix:--with-iconv={iconv_prefix}",
 ]
 cwd = "{src}"
 timeout_secs = 900
