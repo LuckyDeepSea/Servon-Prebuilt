@@ -2,3 +2,7 @@ node_modules/
 .DS_Store
 packaging/dist/
 packaging/node_modules/
+
+# 每次运行生成的规划文件与日志
+packaging/plan.json
+packaging/plan.log
