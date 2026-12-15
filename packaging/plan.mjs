@@ -109,9 +109,46 @@ const discoverGithub = async (spec) => {
   return [...found.values()];
 };
 
-/** JSON 接口：收集所有字符串值后按正则抓版本（php.net 这类结构各不相同，统一处理最稳）。 */
+/** 点路径取值（支持数组下标，如 `source.0.filename`）。 */
+const jsonPath = (value, path) =>
+  String(path)
+    .split('.')
+    .reduce((acc, key) => (acc == null ? acc : acc[/^\d+$/.test(key) ? Number(key) : key]), value);
+
+/** 收集 JSON 树里的所有对象（php.net 的版本条目在根对象的各个值里）。 */
+const collectObjects = (value, out = []) => {
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectObjects(item, out));
+  } else if (value && typeof value === 'object') {
+    out.push(value);
+    Object.values(value).forEach((item) => collectObjects(item, out));
+  }
+  return out;
+};
+
+/**
+ * JSON 接口发现：优先按清单的 `json_field` / `json_sha256`（与 Servon 端一致），
+ * 没声明时兜底为「收集所有字符串按正则抓版本」。
+ */
 const discoverJson = async (spec) => {
   const data = JSON.parse(await fetchText(spec.url));
+  const found = new Map();
+  const pattern = toJsRegex(spec.pattern, 'g');
+
+  if (spec.json_field) {
+    const items = spec.json_key ? [jsonPath(data, spec.json_key)] : collectObjects(data);
+    for (const item of items) {
+      const raw = jsonPath(item, spec.json_field);
+      if (typeof raw !== 'string') continue;
+      const sha = spec.json_sha256 ? jsonPath(item, spec.json_sha256) : undefined;
+      for (const entry of extractEntries(spec, raw, pattern)) {
+        if (sha && !entry.sha256) entry.sha256 = sha;
+        mergeEntries(found, [entry]);
+      }
+    }
+    return [...found.values()];
+  }
+
   const strings = [];
   const walk = (value) => {
     if (typeof value === 'string') strings.push(value);
@@ -119,8 +156,6 @@ const discoverJson = async (spec) => {
     else if (value && typeof value === 'object') Object.values(value).forEach(walk);
   };
   walk(data);
-  const found = new Map();
-  const pattern = toJsRegex(spec.pattern, 'g');
   for (const text of strings) mergeEntries(found, extractEntries(spec, text, pattern));
   return [...found.values()];
 };

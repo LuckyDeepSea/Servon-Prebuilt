@@ -188,6 +188,10 @@ if (removeArgs.size > 0) {
   console.log(`  覆盖：移除 ${[...removeArgs].join(' ')}（${platformOverride._原因 ?? '平台限制'}）`);
 }
 const vars = { ...(entry?.vars ?? {}), ...(planEntry?.vars ?? {}), version };
+// 版本级校验和注入 `version_sha`（平台模板用 `sha256 = "{version_sha}"` 显式引用，
+// 与 Servon 端的 vars_with_version 一致）
+const versionSha = planEntry?.sha256 ?? entry?.sha256;
+if (versionSha) vars.version_sha = versionSha;
 
 if (platform.skip_build) {
   console.log(`▸ ${service} ${version} · ${platformKey}：该平台已有官方预编译产物，跳过构建`);
@@ -199,17 +203,20 @@ if (platform.skip_build) {
 const placeholders = (template) =>
   [...String(template ?? '').matchAll(/\{([a-z_]+)\}/g)].map((match) => match[1]);
 const available = new Set([...Object.keys(vars), 'source']);
-const missingVars = [
-  ...new Set(
-    [platform.url, platform.sha256, platform.checksum_url]
-      .flatMap(placeholders)
-      .filter((name) => !available.has(name)),
-  ),
-];
-if (missingVars.length > 0) {
+const missing = (templates) =>
+  [...new Set(templates.flatMap(placeholders).filter((name) => !available.has(name)))];
+
+// 下载地址的变量必须齐全，否则拼出来的 URL 是错的
+const missingUrlVars = missing([platform.url]);
+if (missingUrlVars.length > 0) {
   throw new Error(
-    `平台模板 ${platformKey} 引用了未提供的变量：${missingVars.join('、')}（在清单 ${service}.toml 的 vars 或 plan.json 里补上）`,
+    `平台模板 ${platformKey} 的下载地址引用了未提供的变量：${missingUrlVars.join('、')}（在清单 ${service}.toml 的 vars 或 plan.json 里补上）`,
   );
+}
+// 校验和模板的变量缺失只跳过源码校验（产物自身的 sha256 仍会写进索引）
+const missingChecksumVars = missing([platform.sha256, platform.checksum_url].filter(Boolean));
+if (missingChecksumVars.length > 0) {
+  console.warn(`  ⚠ 校验和模板引用了未提供的变量：${missingChecksumVars.join('、')}，跳过源码校验`);
 }
 
 console.log(`▸ ${service} ${version} · ${platformKey}`);
@@ -232,9 +239,8 @@ const tarball = join(work, basename(new URL(sourceUrl).pathname));
 if (!dryRun) {
   console.log('  下载源码…');
   run('curl', ['-fSL', '--retry', '3', '-o', tarball, sourceUrl]);
-  const expected =
-    planEntry?.sha256 ?? (platform.sha256 ? expand(platform.sha256, vars) : entry?.sha256);
-  if (expected) {
+  const expected = platform.sha256 ? expand(platform.sha256, vars) : versionSha;
+  if (expected && !/\{[a-z_]+\}/.test(expected)) {
     const actual = sha256File(tarball);
     if (actual.toLowerCase() !== expected.toLowerCase()) {
       throw new Error(`源码校验失败：期望 ${expected}，实际 ${actual}`);
