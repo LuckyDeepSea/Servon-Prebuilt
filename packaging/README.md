@@ -149,6 +149,8 @@ publish         合并索引 → 上传 Release → 端到端校验
   （redis 1 个、php 10 个），不再全量装 21 个。
 - **Homebrew 缓存**：key 带 `github.run_id`，预热 job 的升级结果能写回并被后续 job / 下一轮继承；
   `restore-keys` 前缀匹配拿最新那份，7 天未访问自动清理，仓库上限 10GB。
+  Intel 上 `brew --prefix` 是 `/usr/local`（还放着 runner 自带的 PowerShell 等），所以**只缓存 brew 管理的子目录**
+  （`Cellar` / `opt` / `bin` / `lib` / `include` / `share` / `etc` / `sbin` / `var`），避免体积翻倍和恢复冲突。
 
 ## 已验证
 

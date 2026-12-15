@@ -22,7 +22,7 @@ const notes = [];
 // ---------- 1) 索引可匿名访问 ----------
 if (BASE_URL) {
   try {
-    const text = execFileSync('curl', ['-fsSL', '--retry', '3', `${BASE_URL}/index.json`], {
+    const text = execFileSync('curl', ['-fsSL', '--retry', '3', '--max-time', '120', `${BASE_URL}/index.json`], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });
@@ -64,7 +64,7 @@ for (const { service, version, artifact } of fresh) {
   const label = `${service} ${version} ${artifact.os}-${artifact.arch}`;
   const target = join(work, `${service}-${version}-${artifact.os}-${artifact.arch}.tar.gz`);
   try {
-    execFileSync('curl', ['-fsSL', '--retry', '3', '-o', target, artifact.url], {
+    execFileSync('curl', ['-fsSL', '--retry', '3', '--max-time', '900', '-o', target, artifact.url], {
       stdio: 'pipe',
       maxBuffer: 8 * 1024 * 1024,
     });
