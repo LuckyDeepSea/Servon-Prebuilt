@@ -67,6 +67,62 @@ const sha256File = (path) => createHash('sha256').update(readFileSync(path)).dig
 
 const expand = (input, vars) => String(input).replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? '');
 
+/**
+ * 展开构建步骤参数：`?if:<var>:<arg>` 仅在变量存在且非空时保留（与 Rust 端一致）。
+ */
+const expandArgs = (args, vars) =>
+  args.flatMap((arg) => {
+    if (!arg.startsWith('?if:')) return [expand(arg, vars)];
+    const rest = arg.slice('?if:'.length);
+    const index = rest.indexOf(':');
+    if (index === -1) return [];
+    const name = rest.slice(0, index);
+    const value = rest.slice(index + 1);
+    const present = typeof vars[name] === 'string' && vars[name].length > 0;
+    return present ? [expand(value, vars)] : [];
+  });
+
+/**
+ * 探测开发库头文件（与 Rust 端 probe_libs 一致）：
+ * 命中时注入 `<库名>_prefix` 变量，供清单用 `?if:<库名>_prefix:--with-xxx={...}`。
+ */
+const LIB_ROOTS = [
+  '/usr/include',
+  '/usr/local/include',
+  '/opt/homebrew/include',
+  '/usr/local/opt/openssl@3/include',
+  '/opt/homebrew/opt/openssl@3/include',
+  '/usr/local/opt/openssl/include',
+  '/opt/homebrew/opt/openssl/include',
+];
+
+const probeLibs = (requiresLibs) => {
+  const vars = {};
+  const missing = [];
+  // macOS 的系统头文件在 Xcode SDK 里，不在 /usr/include
+  const sdk = spawnSync('xcrun', ['--show-sdk-path'], { encoding: 'utf8' });
+  const extraRoots = sdk.status === 0 && sdk.stdout.trim() ? [`${sdk.stdout.trim()}/usr/include`] : [];
+  for (const lib of requiresLibs) {
+    const name = lib.split('/')[0];
+    const roots = [...LIB_ROOTS, ...extraRoots];
+    const brew = spawnSync('brew', ['--prefix', name], { encoding: 'utf8' });
+    if (brew.status === 0 && brew.stdout.trim()) {
+      roots.push(`${brew.stdout.trim()}/include`);
+    }
+    const hit = roots.find((root) => existsSync(join(root, lib)));
+    if (hit) {
+      vars[`${name}_prefix`] = hit.replace(/\/include$/, '');
+    } else {
+      missing.push(lib);
+    }
+  }
+  return { vars, missing };
+};
+
+/** 构建前置工具检查（cc / make / pcre2-config …），缺失时立刻失败而不是等 configure 报怪错。 */
+const missingTools = (requires) =>
+  requires.filter((tool) => spawnSync('which', [tool], { encoding: 'utf8' }).status !== 0);
+
 const walk = (dir, out = []) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
@@ -94,6 +150,15 @@ if (!manifest.build?.steps?.length) {
   process.exit(1);
 }
 const entry = (manifest.versions ?? []).find((item) => item.version === version);
+
+// 流水线侧覆盖：只按平台删参数（官方依赖不满足时用），不改应用仓库清单
+const overridesPath = join(ROOT, 'packaging/overrides.json');
+const overrides = existsSync(overridesPath) ? JSON.parse(readFileSync(overridesPath, 'utf8')) : {};
+const platformOverride = overrides[service]?.[platformKey] ?? {};
+const removeArgs = new Set(platformOverride.remove ?? []);
+if (removeArgs.size > 0) {
+  console.log(`  覆盖：移除 ${[...removeArgs].join(' ')}（${platformOverride._原因 ?? '平台限制'}）`);
+}
 const vars = { ...(entry?.vars ?? {}), version };
 
 if (platform.skip_build) {
@@ -143,13 +208,26 @@ if (!dryRun) {
 // ---------------------------------------------------------------- 3. 构建（复用清单的 build.steps）
 
 console.log('  构建…');
-const buildVars = { ...vars, src, prefix };
+const build = manifest.build;
+const absentTools = missingTools(build.requires ?? []);
+if (absentTools.length > 0) {
+  throw new Error(`缺少构建工具：${absentTools.join('、')}（先在 runner 上安装）`);
+}
+const { vars: libVars, missing: missingLibs } = probeLibs(build.requires_libs ?? []);
+if (missingLibs.length > 0) {
+  // 只告警：configure 自己会给出更准确的报错（macOS 的 SDK 头文件探测本就不可靠）
+  console.warn(`  ⚠ 未探测到开发库头文件：${missingLibs.join('、')}（若 configure 失败请补装 *-dev / brew 包）`);
+}
+for (const [key, value] of Object.entries(libVars)) {
+  console.log(`    库前缀 ${key}=${value}`);
+}
+const buildVars = { ...vars, ...libVars, src, prefix };
 if (!dryRun) rmSync(prefix, { recursive: true, force: true });
 mkdirSync(prefix, { recursive: true });
 
 for (const step of manifest.build.steps) {
   const program = expand(step.program, buildVars);
-  const stepArgs = (step.args ?? []).map((item) => expand(item, buildVars));
+  const stepArgs = expandArgs(step.args ?? [], buildVars).filter((item) => !removeArgs.has(item));
   const cwd = step.cwd ? expand(step.cwd, buildVars) : src;
   console.log(`    · ${step.label ?? program}`);
   run(program, stepArgs, { cwd, env: { ...process.env, ...(step.env ?? {}) } });
@@ -244,12 +322,21 @@ if (!target) {
 target.artifacts = (target.artifacts ?? []).filter(
   (item) => !(item.os === PLATFORM.os && item.arch === ARCH),
 );
+// Linux 产物记录构建机的 glibc：Servon 端会在安装前比对，本机更低时直接拒绝
+let minGlibc;
+if (os === 'linux' && !dryRun) {
+  const probe = spawnSync('getconf', ['GNU_LIBC_VERSION'], { encoding: 'utf8' });
+  const value = (probe.stdout ?? '').trim().split(/\s+/).pop();
+  if (probe.status === 0 && /^\d+(\.\d+)*$/.test(value ?? '')) minGlibc = value;
+}
+
 target.artifacts.push({
   os: PLATFORM.os,
   arch: ARCH,
   url: `${baseUrl.replace(/\/$/, '')}/${artifactName}`,
   sha256,
   skip_build: true,
+  ...(minGlibc ? { min_glibc: minGlibc } : {}),
   bin: manifest.bin ?? {},
 });
 if (!dryRun) writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);

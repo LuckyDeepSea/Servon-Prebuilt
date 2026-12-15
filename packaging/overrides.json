@@ -1,0 +1,13 @@
+{
+  "_说明": "流水线侧的构建参数覆盖：仅在官方依赖不满足时使用，不改动应用仓库的清单",
+  "nginx": {
+    "linux-x86_64": {
+      "_原因": "Ubuntu 22.04 的 OpenSSL 3.0.2 没有 QUIC，--with-http_v3_module 会让 configure 直接失败",
+      "remove": ["--with-http_v3_module"]
+    },
+    "linux-aarch64": {
+      "_原因": "同上",
+      "remove": ["--with-http_v3_module"]
+    }
+  }
+}

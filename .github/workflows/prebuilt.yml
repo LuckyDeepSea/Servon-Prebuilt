@@ -11,6 +11,11 @@ on:
         description: '每个服务构建最近几个版本'
         required: false
         default: '2'
+      macos_arm64:
+        description: '是否构建 macOS arm64（账号拿不到 arm64 runner 时保持关闭）'
+        type: boolean
+        required: false
+        default: false
   schedule:
     - cron: '0 4 * * 1'   # 每周一自动跑一轮
 
@@ -21,10 +26,10 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       empty: ${{ steps.plan.outputs.empty }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 'lts/*'
       - name: 安装规划依赖
         working-directory: packaging
         run: npm install
@@ -34,6 +39,8 @@ jobs:
         env:
           # 提高 GitHub API 限流（匿名 60 次/小时 → 5000 次/小时）
           GITHUB_TOKEN: ${{ github.token }}
+          MACOS_ARM64: ${{ github.event.inputs.macos_arm64 || 'false' }}
+          MACOS_ARM64_RUNNER: macos-15
         run: |
           ARGS="--limit ${{ github.event.inputs.limit || '2' }}"
           if [ -n "${{ github.event.inputs.services }}" ]; then
@@ -47,7 +54,7 @@ jobs:
           else
             echo "empty=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: plan
           path: packaging/plan.log
@@ -59,21 +66,28 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    # macOS arm64 runner 在部分账号/区域不可用：不阻断整轮，其余平台照常发布。
+    # Servon 端已支持「产物未覆盖的平台回落到源码构建」，不会变成不可用。
+    continue-on-error: ${{ matrix.target_os == 'darwin' && matrix.arch == 'arm64' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 'lts/*'
       - name: 安装构建依赖（Linux）
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential patchelf file \
+          sudo apt-get install -y build-essential patchelf file pkg-config flex bison \
             libpcre2-dev zlib1g-dev libssl-dev libxml2-dev libcurl4-openssl-dev \
-            libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev
+            libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev \
+            libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
+            libevent-dev libargon2-dev libnghttp2-dev libgmp-dev
       - name: 安装构建依赖（macOS）
         if: runner.os == 'macOS'
-        run: brew install pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq libpng jpeg freetype || true
+        run: |
+          brew install pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
+            libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp || true
       - name: 安装流水线依赖
         working-directory: packaging
         run: npm install
@@ -87,7 +101,7 @@ jobs:
             --arch ${{ matrix.arch }} \
             --out dist \
             --base-url ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: prebuilt-${{ matrix.service }}-${{ matrix.version }}-${{ matrix.target_os }}-${{ matrix.arch }}
           path: packaging/dist/*
@@ -100,7 +114,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: assets
           pattern: prebuilt-*
