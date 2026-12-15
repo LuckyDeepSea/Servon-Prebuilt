@@ -16,6 +16,7 @@
  *   <out>/index.json                               （Servon「自定义版本源」可直接消费）
  */
 import { createHash } from 'node:crypto';
+import nodeOs from 'node:os';
 import { spawnSync } from 'node:child_process';
 import {
   cpSync,
@@ -66,12 +67,25 @@ const run = (cmd, cmdArgs, opts = {}) => {
     console.log(`  [dry-run] ${cmd} ${cmdArgs.join(' ')}`);
     return '';
   }
-  const result = spawnSync(cmd, cmdArgs, { stdio: 'pipe', encoding: 'utf8', ...opts });
+  // maxBuffer：默认只有 1MB，PHP 这类大工程的 make 输出轻松超过，会被子进程终止（status=null）
+  const result = spawnSync(cmd, cmdArgs, {
+    stdio: 'pipe',
+    encoding: 'utf8',
+    maxBuffer: 512 * 1024 * 1024,
+    ...opts,
+  });
+  const tail = (text, lines = 60) => String(text ?? '').split('\n').slice(-lines).join('\n');
+  const output = [tail(result.stdout), tail(result.stderr)].filter((part) => part.trim()).join('\n');
+
+  if (result.error) {
+    // ENOBUFS（输出超限）/ 被信号终止（常见于 OOM）
+    throw new Error(`${cmd} 未能正常结束：${result.error.code ?? result.error.message}\n${output}`);
+  }
+  if (result.signal) {
+    throw new Error(`${cmd} 被信号 ${result.signal} 终止（多半是内存不足 OOM）\n${output}`);
+  }
   if (result.status !== 0) {
-    // 只保留尾部：make 的错误信息在最后，前面是成千上万行编译命令
-    const tail = (text, lines = 60) => String(text ?? '').split('\n').slice(-lines).join('\n');
-    const output = [tail(result.stdout), tail(result.stderr)].filter((part) => part.trim()).join('\n');
-    throw new Error(`${cmd} 失败（退出码 ${result.status}），以下为输出末尾 ${60} 行：\n${output}`);
+    throw new Error(`${cmd} 失败（退出码 ${result.status}），以下为输出末尾 60 行：\n${output}`);
   }
   return result.stdout ?? '';
 };
@@ -328,6 +342,12 @@ if (!dryRun) {
 // ---------------------------------------------------------------- 3. 构建（复用清单的 build.steps）
 
 console.log('  构建…');
+// 按 CPU / 内存收敛并行度：私有仓库的 runner 只有 2 vCPU / 8 GB，-j4 容易 OOM
+const cpuCount = nodeOs.cpus().length;
+const memGb = nodeOs.totalmem() / 1024 ** 3;
+const safeJobs = Math.max(1, Math.min(4, cpuCount, Math.floor(memGb / 2)));
+console.log(`    机器：${cpuCount} 核 / ${memGb.toFixed(1)} GB → make -j${safeJobs}`);
+
 const build = manifest.build;
 // 工具预检默认严格（`which` 可靠、报错可操作）；
 // 清单把工具列多了时，用 overrides.json 的 skip_requires / strict_requires:false 按平台放宽。
@@ -368,7 +388,10 @@ mkdirSync(prefix, { recursive: true });
 for (const step of manifest.build.steps) {
   const program = expand(step.program, buildVars);
   // 追加参数只加到第一条构建步骤（通常是 configure）
-  const base = expandArgs(step.args ?? [], buildVars).filter((item) => !removeArgs.has(item));
+  const base = expandArgs(step.args ?? [], buildVars)
+    .filter((item) => !removeArgs.has(item))
+    // 清单写死的 -jN 按机器资源收敛
+    .map((item) => (/^-j\d+$/.test(item) ? `-j${safeJobs}` : item));
   const stepArgs = step === manifest.build.steps[0] ? [...base, ...addArgs] : base;
   const cwd = step.cwd ? expand(step.cwd, buildVars) : src;
   console.log(`    · ${step.label ?? program}`);
