@@ -83,8 +83,10 @@ requires = ["cc", "make", "pkg-config"]
 # macOS 需要 brew 的 libiconv（探测不到就不注入，Linux 不受影响）
 probe_prefixes = [{ var = "iconv_prefix", header = "iconv.h", brew = "libiconv" }]
 # 按 configure 启用的模块逐项探测开发库（缺失时构建前即报错并列出缺什么）
-# PHP 8.4+ 已修复 OpenSSL 4 兼容性
-brew_formulas = { openssl = "openssl@4" }
+# OpenSSL 4 的兼容修复只 backport 到 PHP 8.4/8.5，8.3 及更老版本会编译失败，
+# 所以固定用 openssl@3（LTS，EOL 2030-04；4.1 只到 2027-11）。
+# 若只构建 PHP >= 8.4，可改成 openssl@4。
+brew_formulas = { openssl = "openssl@3" }
 requires_libs = [
   "libxml/parser.h",
   "openssl/opensslv.h",
