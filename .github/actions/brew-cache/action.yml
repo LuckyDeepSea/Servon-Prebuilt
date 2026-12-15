@@ -1,19 +1,43 @@
 name: 恢复 Homebrew 缓存
-description: 计算 brew 前缀并恢复缓存（预热 job 与构建 job 共用）
+description: 计算 brew 缓存路径并恢复（预热 job 与构建 job 共用）
 
 runs:
   using: composite
   steps:
-    - name: 计算 Homebrew 前缀
-      id: brew
+    - name: 计算缓存路径
+      id: paths
       shell: bash
-      run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
+      run: |
+        PREFIX="$(brew --prefix)"
+        if [ "$PREFIX" = "/usr/local" ]; then
+          # Intel：brew 前缀就是 /usr/local，但那里还放着 runner 自带工具（PowerShell 等）。
+          # 整目录缓存会又大又冲突（恢复时 gtar 报 "File exists"），只缓存 brew 自己管理的子目录。
+          PATHS="$PREFIX/Cellar
+        $PREFIX/opt
+        $PREFIX/bin
+        $PREFIX/sbin
+        $PREFIX/lib
+        $PREFIX/include
+        $PREFIX/share
+        $PREFIX/etc
+        $PREFIX/var"
+        else
+          # Apple Silicon：/opt/homebrew 是 brew 独占的，整目录缓存即可
+          PATHS="$PREFIX"
+        fi
+        {
+          echo "paths<<EOF"
+          echo "$PATHS"
+          echo "~/Library/Caches/Homebrew"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+        echo "缓存路径："
+        echo "$PATHS" | sed 's/^ */  - /'
+
     - name: 恢复缓存
       uses: actions/cache@v6
       with:
-        path: |
-          ${{ steps.brew.outputs.prefix }}
-          ~/Library/Caches/Homebrew
+        path: ${{ steps.paths.outputs.paths }}
         # key 带 run_id：每次运行存一份新缓存，预热 job 的升级结果能写回并被后续 job / 下一轮继承。
         # （key 已存在时 actions/cache 不会重新保存，稳定 key 会让升级在每个 job 里重做一遍）
         # restore-keys 前缀匹配会拿到最新那份；7 天未访问自动清理，仓库上限 10GB。
