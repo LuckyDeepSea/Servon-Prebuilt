@@ -372,6 +372,23 @@ for (const step of manifest.build.steps) {
   }
 }
 
+/** 必须与宿主保持一致的核心库：glibc / 动态加载器 / libstdc++ / libgcc。 */
+const CORE_SYSTEM_LIBS = [
+  /^libc\.so/,
+  /^libm\.so/,
+  /^libpthread\.so/,
+  /^libdl\.so/,
+  /^librt\.so/,
+  /^libutil\.so/,
+  /^libresolv\.so/,
+  /^libnss_/,
+  /^ld-linux/,
+  /^ld-musl/,
+  /^libgcc_s\.so/,
+  /^libstdc\+\+\.so/,
+];
+const isCoreSystemLib = (name) => CORE_SYSTEM_LIBS.some((pattern) => pattern.test(name));
+
 // ---------------------------------------------------------------- 4. 可重定位：打包运行时库 + 改写 rpath
 
 if (!dryRun) {
@@ -422,7 +439,10 @@ if (!dryRun) {
         .map((line) => line.trim())
         .filter((line) => line.includes('=>') && !line.includes('not found'))
         .map((line) => line.split('=>')[1].trim().split(' ')[0])
-        .filter((dep) => dep.startsWith('/') && !dep.startsWith('/lib/') && !dep.startsWith('/usr/lib/'));
+        // 只排除必须与宿主一致的核心库（glibc / 加载器 / libstdc++），其余一律打包。
+        // 之前按 `/usr/lib/` 路径排除，而 Debian/Ubuntu 的开发库全在 /usr/lib/<triple>/ 下，
+        // 等于什么都没打包——产物会依赖目标机器上碰巧存在的同名库。
+        .filter((dep) => dep.startsWith('/') && !isCoreSystemLib(basename(dep)));
       for (const dep of deps) {
         const name = basename(dep);
         const target = join(libDir, name);
