@@ -148,12 +148,13 @@ const probeLibs = (requiresLibs) => {
     const name = lib.split('/')[0];
     // brew 前缀优先：系统 SDK 里常有同名但更旧的头文件（如 unicode/uversion.h），
     // 用 brew 的才符合「始终用最新依赖」
+    // 注意：brew --prefix 对「未安装」的公式也会返回路径并成功，
+    // 所以不能遇到第一个成功就 break——要把候选公式的根都收集起来，再靠头文件存在性判定
     const brewRoots = [];
     for (const formula of BREW_FORMULA[name] ?? [name]) {
       const brew = spawnSync('brew', ['--prefix', formula], { encoding: 'utf8' });
       if (brew.status === 0 && brew.stdout.trim()) {
         brewRoots.push(`${brew.stdout.trim()}/include`);
-        break;
       }
     }
     const roots = [...brewRoots, ...LIB_ROOTS, ...extraRoots];
