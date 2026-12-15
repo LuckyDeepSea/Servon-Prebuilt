@@ -89,9 +89,11 @@ redis 8.12.2、ruby 4.0.10、memcached 1.6.47 —— 7 个需要源码构建的�
 ```json
 {
   "nginx": { "linux-x86_64": { "remove": ["--with-http_v3_module"] } },
-  "php":   { "macos-aarch64": { "add": ["--with-iconv=brew:libiconv"] } }
+  "示例":  { "macos-aarch64": { "add": ["--with-xxx=brew:公式名"] } }
 }
 ```
+
+> 当前实际内容只有 nginx 那一项；`add` 是备用能力（例如清单没覆盖、只有流水线需要时）。
 
 - `remove`：从构建参数里移除；`add`：给第一条步骤追加（`brew:<公式>` 自动解析成 `brew --prefix`）；
 - `skip_requires` / `strict_requires: false`：放宽工具预检。
