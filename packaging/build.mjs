@@ -125,6 +125,11 @@ const expandArgs = (args, vars) =>
  */
 const LIB_ROOTS = [
   '/usr/include',
+  // Debian / Ubuntu：多架构与版本化子目录（libxml2 / curl / libpq 的头文件在这里）
+  '/usr/include/x86_64-linux-gnu',
+  '/usr/include/aarch64-linux-gnu',
+  '/usr/include/libxml2',
+  '/usr/include/postgresql',
   '/usr/local/include',
   '/opt/homebrew/include',
   '/usr/local/opt/openssl@3/include',
