@@ -229,9 +229,17 @@ if (!dryRun) {
 
 console.log('  构建…');
 const build = manifest.build;
-const absentTools = missingTools(build.requires ?? []);
+// 工具预检默认严格（`which` 可靠、报错可操作）；
+// 清单把工具列多了时，用 overrides.json 的 skip_requires / strict_requires:false 按平台放宽。
+const skipRequires = new Set(platformOverride.skip_requires ?? []);
+const strictRequires = platformOverride.strict_requires !== false;
+const absentTools = missingTools(build.requires ?? []).filter((tool) => !skipRequires.has(tool));
 if (absentTools.length > 0) {
-  throw new Error(`缺少构建工具：${absentTools.join('、')}（先在 runner 上安装）`);
+  const message = `缺少构建工具：${absentTools.join('、')}`;
+  if (strictRequires) {
+    throw new Error(`${message}（先在 runner 上安装；清单列多了可用 overrides.json 的 skip_requires 放宽）`);
+  }
+  console.warn(`  ⚠ ${message}（已放宽，继续构建）`);
 }
 const { vars: libVars, missing: missingLibs } = probeLibs(build.requires_libs ?? []);
 if (missingLibs.length > 0) {
