@@ -62,7 +62,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: plan
-          path: packaging/plan.log
+          path: |
+            packaging/plan.log
+            packaging/dist/plan.json
 
   build:
     needs: plan
@@ -104,6 +106,11 @@ jobs:
             [ -d "$prefix/bin" ] && echo "$prefix/bin" >> "$GITHUB_PATH"
             [ -d "$prefix/lib/pkgconfig" ] && echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
           done
+      - name: 获取规划文件（含模板变量与源码校验和）
+        uses: actions/download-artifact@v8
+        with:
+          name: plan
+          path: plan
       - name: 安装流水线依赖
         working-directory: packaging
         run: npm install
@@ -116,6 +123,7 @@ jobs:
             --os ${{ matrix.target_os }} \
             --arch ${{ matrix.arch }} \
             --out dist \
+            --plan plan/plan.json \
             --base-url ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
       - uses: actions/upload-artifact@v7
         with:

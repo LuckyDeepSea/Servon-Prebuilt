@@ -9,8 +9,8 @@
  *   node plan.mjs --services redis,php  # 只规划指定服务
  *   node plan.mjs --index dist/index.json   # 已有产物索引（避免重复构建）
  */
-import { readFileSync, existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { ROOT, compareVersionsDesc, parseArgs, resolveManifestDir, toJsRegex } from './common.mjs';
 
@@ -36,45 +36,77 @@ const fetchText = async (url) => {
 };
 
 /** 目录页：按正则抓版本号（命名分组 `version`）。 */
-const discoverListing = async (spec) => {
-  const html = await fetchText(spec.url);
-  const pattern = toJsRegex(spec.pattern, 'g');
-  const found = new Set();
-  for (const match of html.matchAll(pattern)) {
-    const version = match.groups?.version ?? match[1];
-    if (version) found.add(version);
-  }
-  return [...found];
+const versionParts = (version) => {
+  const parts = String(version).split('.');
+  return { major: parts[0] ?? '', minor: parts[1] ?? '', patch: parts[2] ?? '' };
 };
 
-/** GitHub Releases：按正则匹配 tag（兼容 `github_repo` 与 `repo` 两种写法）。 */
+/** 应用清单的 `vars_template`（`{version}` / `{major}` / `{minor}` / `{patch}`）。 */
+const applyVarsTemplate = (spec, entry) => {
+  for (const [name, template] of Object.entries(spec.vars_template ?? {})) {
+    const { major, minor, patch } = versionParts(entry.version);
+    entry.vars[name] = String(template)
+      .replaceAll('{version}', entry.version)
+      .replaceAll('{major}', major)
+      .replaceAll('{minor}', minor)
+      .replaceAll('{patch}', patch);
+  }
+};
+
+/**
+ * 从文本里按正则提取版本条目：命名分组 `version`（或 major/minor/patch 组合），
+ * 其余命名分组写入 vars，`sha256` 作为校验和 —— 与 Servon 端 extract_from_text 一致。
+ */
+const extractEntries = (spec, text, pattern) => {
+  const out = new Map();
+  for (const match of String(text).matchAll(pattern)) {
+    const groups = match.groups ?? {};
+    const version =
+      groups.version ?? [groups.major, groups.minor, groups.patch].filter(Boolean).join('.');
+    if (!version || out.has(version)) continue;
+    const entry = { version, vars: {}, sha256: groups.sha256 };
+    for (const [key, value] of Object.entries(groups)) {
+      if (['version', 'sha256', 'major', 'minor', 'patch'].includes(key)) continue;
+      if (value) entry.vars[key] = value;
+    }
+    applyVarsTemplate(spec, entry);
+    out.set(version, entry);
+  }
+  return [...out.values()];
+};
+
+const mergeEntries = (target, entries) => {
+  for (const entry of entries) {
+    if (!target.has(entry.version)) target.set(entry.version, entry);
+  }
+};
+
+const discoverListing = async (spec) => {
+  const html = await fetchText(spec.url);
+  return extractEntries(spec, html, toJsRegex(spec.pattern, 'g'));
+};
+
+/** GitHub Releases / tags：按正则匹配 tag（兼容 `github_repo` 与 `repo`）。 */
 const discoverGithub = async (spec) => {
   const repo = spec.github_repo ?? spec.repo;
   const raw = spec.github_pattern ?? spec.pattern;
-  const pattern = raw ? toJsRegex(raw) : null;
-  const pick = (name) => (pattern ? pattern.exec(String(name))?.groups?.version : String(name).replace(/^v/, ''));
-  const found = new Set();
+  const pattern = raw ? toJsRegex(raw, 'g') : /(?:^|v)(?<version>\d+(?:\.\d+)*)$/;
+  const found = new Map();
+  const take = (name) => mergeEntries(found, extractEntries(spec, String(name ?? ''), pattern));
 
-  // 先看 Releases；不少项目（如 memcached）只有 tag，没有 release
   try {
     const releases = JSON.parse(
       await fetchText(`https://api.github.com/repos/${repo}/releases?per_page=30`),
     );
-    for (const release of releases) {
-      const version = pick(release.tag_name ?? '');
-      if (version) found.add(version);
-    }
+    for (const release of releases) take(release.tag_name);
   } catch (error) {
     console.error(`  ⚠ ${repo} releases 不可用（${error.message}），改用 tags`);
   }
   if (found.size === 0) {
     const tags = JSON.parse(await fetchText(`https://api.github.com/repos/${repo}/tags?per_page=100`));
-    for (const tag of tags) {
-      const version = pick(tag.name ?? '');
-      if (version) found.add(version);
-    }
+    for (const tag of tags) take(tag.name);
   }
-  return [...found];
+  return [...found.values()];
 };
 
 /** JSON 接口：收集所有字符串值后按正则抓版本（php.net 这类结构各不相同，统一处理最稳）。 */
@@ -87,15 +119,10 @@ const discoverJson = async (spec) => {
     else if (value && typeof value === 'object') Object.values(value).forEach(walk);
   };
   walk(data);
+  const found = new Map();
   const pattern = toJsRegex(spec.pattern, 'g');
-  const found = new Set();
-  for (const text of strings) {
-    for (const match of text.matchAll(pattern)) {
-      const version = match.groups?.version ?? match[1];
-      if (version) found.add(version);
-    }
-  }
-  return [...found];
+  for (const text of strings) mergeEntries(found, extractEntries(spec, text, pattern));
+  return [...found.values()];
 };
 
 const discoverVersions = async (spec) => {
@@ -104,15 +131,15 @@ const discoverVersions = async (spec) => {
   if (spec.kind === 'json' && spec.url && spec.pattern) strategies.push(['json', () => discoverJson(spec)]);
   if (spec.github_repo || spec.repo) strategies.push(['github', () => discoverGithub(spec)]);
 
-  const merged = new Set();
+  const merged = new Map();
   for (const [name, strategy] of strategies) {
     try {
-      for (const version of await strategy()) merged.add(version);
+      mergeEntries(merged, await strategy());
     } catch (error) {
       console.error(`  ⚠ ${name} 失败：${error.message}`);
     }
   }
-  return [...merged];
+  return [...merged.values()];
 };
 
 // ---------------------------------------------------------------- 规划
@@ -134,6 +161,7 @@ if (existsSync(indexPath)) {
 }
 
 const matrix = [];
+const planEntries = [];
 const summary = [];
 
 for (const file of (await import('node:fs')).readdirSync(MANIFEST_DIR)) {
@@ -148,21 +176,32 @@ for (const file of (await import('node:fs')).readdirSync(MANIFEST_DIR)) {
     continue;
   }
 
-  const versions = (await discoverVersions(manifest.latest)).sort(compareVersionsDesc).slice(0, limit);
-  if (versions.length === 0) {
+  const entries = (await discoverVersions(manifest.latest))
+    .sort((a, b) => compareVersionsDesc(a.version, b.version))
+    .slice(0, limit);
+  if (entries.length === 0) {
     console.error(`  ⚠ ${id} 未发现任何版本`);
     continue;
   }
-  summary.push(`${id}: ${versions.join(', ')}`);
+  summary.push(`${id}: ${entries.map((entry) => entry.version).join(', ')}`);
 
-  for (const version of versions) {
+  for (const entry of entries) {
     // 已有全部「需要构建的平台」产物的版本跳过
     const buildable = Object.entries(manifest.platforms ?? {})
       .filter(([, tpl]) => !tpl.skip_build)
       .map(([key]) => key);
-    const already = buildable.length > 0 && buildable.every((key) => built.has(`${id}@${version}@${key}`));
+    const already =
+      buildable.length > 0 &&
+      buildable.every((key) => built.has(`${id}@${entry.version}@${key}`));
     if (already) continue;
-    matrix.push({ service: id, version });
+    matrix.push({ service: id, version: entry.version });
+    // 交给 build.mjs 的完整条目：模板变量与源码校验和（发现时抓到的）
+    planEntries.push({
+      service: id,
+      version: entry.version,
+      vars: entry.vars,
+      sha256: entry.sha256,
+    });
   }
 }
 
@@ -205,5 +244,11 @@ for (const item of matrix) {
     });
   }
 }
+
+// 供 build.mjs 读取的完整规划（含 vars / sha256）
+const planOut = typeof args['plan-out'] === 'string' ? resolve(args['plan-out']) : join(ROOT, 'packaging/dist/plan.json');
+mkdirSync(dirname(planOut), { recursive: true });
+writeFileSync(planOut, `${JSON.stringify(planEntries, null, 2)}\n`);
+console.error(`规划文件：${planOut}`);
 
 process.stdout.write(JSON.stringify({ include: jobs }));

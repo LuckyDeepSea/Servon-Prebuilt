@@ -171,6 +171,14 @@ if (!manifest.build?.steps?.length) {
 }
 const entry = (manifest.versions ?? []).find((item) => item.version === version);
 
+// plan.mjs 传来的完整条目：发现时抓到的模板变量（如 {series}）与源码校验和
+let planEntry = null;
+if (typeof args.plan === 'string' && existsSync(args.plan)) {
+  const entries = JSON.parse(readFileSync(args.plan, 'utf8'));
+  planEntry = entries.find((item) => item.service === service && item.version === version) ?? null;
+  if (!planEntry) console.warn(`  ⚠ ${args.plan} 中没有 ${service} ${version} 的条目，按清单默认值构建`);
+}
+
 // 流水线侧覆盖：只按平台删参数（官方依赖不满足时用），不改应用仓库清单
 const overridesPath = join(ROOT, 'packaging/overrides.json');
 const overrides = existsSync(overridesPath) ? JSON.parse(readFileSync(overridesPath, 'utf8')) : {};
@@ -179,11 +187,21 @@ const removeArgs = new Set(platformOverride.remove ?? []);
 if (removeArgs.size > 0) {
   console.log(`  覆盖：移除 ${[...removeArgs].join(' ')}（${platformOverride._原因 ?? '平台限制'}）`);
 }
-const vars = { ...(entry?.vars ?? {}), version };
+const vars = { ...(entry?.vars ?? {}), ...(planEntry?.vars ?? {}), version };
 
 if (platform.skip_build) {
   console.log(`▸ ${service} ${version} · ${platformKey}：该平台已有官方预编译产物，跳过构建`);
   process.exit(0);
+}
+
+// 模板变量没给全就直接失败（否则会拼出 `pub/ruby//ruby-x.tar.gz` 这种 404 地址）
+const unresolved = (value) => /\{[a-z_]+\}/.test(value);
+const sourceProbe = expand(platform.url, { ...vars, source: manifest.sources?.[0]?.base ?? '' });
+if (unresolved(sourceProbe)) {
+  const missing = [...new Set([...sourceProbe.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]))];
+  throw new Error(
+    `平台模板 ${platformKey} 引用了未提供的变量：${missing.join('、')}（清单 ${service}.toml 的 vars 或 plan.json 里补上）`,
+  );
 }
 
 console.log(`▸ ${service} ${version} · ${platformKey}`);
@@ -196,13 +214,18 @@ const src = join(work, 'src');
 const prefix = join(work, 'prefix');
 mkdirSync(work, { recursive: true });
 
-const sourceUrl = expand(platform.url, { ...vars, source: manifest.sources?.[0]?.base ?? '' });
+// 路径里的重复斜杠（base 结尾 + 模板开头）统一折叠，避免个别站点对 `//` 返回 404
+const sourceUrl = expand(platform.url, { ...vars, source: manifest.sources?.[0]?.base ?? '' }).replace(
+  /^(https?:\/\/[^/]+)(\/.*)$/,
+  (_, origin, path) => `${origin}${path.replace(/\/{2,}/g, '/')}`,
+);
 const tarball = join(work, basename(new URL(sourceUrl).pathname));
 
 if (!dryRun) {
   console.log('  下载源码…');
   run('curl', ['-fSL', '--retry', '3', '-o', tarball, sourceUrl]);
-  const expected = platform.sha256 ? expand(platform.sha256, vars) : entry?.sha256;
+  const expected =
+    planEntry?.sha256 ?? (platform.sha256 ? expand(platform.sha256, vars) : entry?.sha256);
   if (expected) {
     const actual = sha256File(tarball);
     if (actual.toLowerCase() !== expected.toLowerCase()) {
