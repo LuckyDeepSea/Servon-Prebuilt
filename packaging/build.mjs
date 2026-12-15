@@ -96,6 +96,23 @@ const LIB_ROOTS = [
   '/opt/homebrew/opt/openssl/include',
 ];
 
+/** 头文件首段 → Homebrew 公式名（很多库 keg-only 且带版本后缀） */
+const BREW_FORMULA = {
+  openssl: ['openssl@3', 'openssl'],
+  libxml: ['libxml2'],
+  unicode: ['icu4c'],
+  png: ['libpng'],
+  'libpq-fe': ['libpq'],
+  zip: ['libzip'],
+  event2: ['libevent'],
+  yaml: ['libyaml'],
+  oniguruma: ['oniguruma'],
+  curl: ['curl'],
+  pcre2: ['pcre2'],
+  'apr-1.0': ['apr'],
+  zlib: ['zlib'],
+};
+
 const probeLibs = (requiresLibs) => {
   const vars = {};
   const missing = [];
@@ -105,9 +122,12 @@ const probeLibs = (requiresLibs) => {
   for (const lib of requiresLibs) {
     const name = lib.split('/')[0];
     const roots = [...LIB_ROOTS, ...extraRoots];
-    const brew = spawnSync('brew', ['--prefix', name], { encoding: 'utf8' });
-    if (brew.status === 0 && brew.stdout.trim()) {
-      roots.push(`${brew.stdout.trim()}/include`);
+    for (const formula of BREW_FORMULA[name] ?? [name]) {
+      const brew = spawnSync('brew', ['--prefix', formula], { encoding: 'utf8' });
+      if (brew.status === 0 && brew.stdout.trim()) {
+        roots.push(`${brew.stdout.trim()}/include`);
+        break;
+      }
     }
     const hit = roots.find((root) => existsSync(join(root, lib)));
     if (hit) {

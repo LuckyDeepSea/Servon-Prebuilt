@@ -82,12 +82,23 @@ jobs:
             libpcre2-dev zlib1g-dev libssl-dev libxml2-dev libcurl4-openssl-dev \
             libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev \
             libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
-            libevent-dev libargon2-dev libnghttp2-dev libgmp-dev
+            libevent-dev libargon2-dev libnghttp2-dev libgmp-dev \
+            libapr1-dev libaprutil1-dev
       - name: 安装构建依赖（macOS）
         if: runner.os == 'macOS'
         run: |
-          brew install pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
-            libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp || true
+          brew install pkg-config pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
+            libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp \
+            apr apr-util || true
+      - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
+        if: runner.os == 'macOS'
+        run: |
+          for f in libxml2 apr apr-util openssl@3 icu4c libpq oniguruma libzip curl; do
+            prefix="$(brew --prefix "$f" 2>/dev/null || true)"
+            [ -n "$prefix" ] || continue
+            [ -d "$prefix/bin" ] && echo "$prefix/bin" >> "$GITHUB_PATH"
+            [ -d "$prefix/lib/pkgconfig" ] && echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+          done
       - name: 安装流水线依赖
         working-directory: packaging
         run: npm install
