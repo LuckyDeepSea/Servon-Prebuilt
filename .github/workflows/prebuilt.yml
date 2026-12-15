@@ -16,6 +16,15 @@ on:
         type: boolean
         required: false
         default: false
+      linux_arm_runner:
+        description: 'Linux arm64 runner（GitHub 没有 ubuntu-latest-arm，必须显式指定）'
+        type: choice
+        required: false
+        default: 'ubuntu-26.04-arm'
+        options:
+          - ubuntu-26.04-arm
+          - ubuntu-24.04-arm
+          - ubuntu-22.04-arm
   schedule:
     - cron: '0 4 * * 1'   # 每周一自动跑一轮
 
@@ -45,6 +54,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           MACOS_ARM64: ${{ github.event.inputs.macos_arm64 || 'false' }}
           MACOS_ARM64_RUNNER: macos-15
+          LINUX_ARM_RUNNER: ${{ github.event.inputs.linux_arm_runner || 'ubuntu-26.04-arm' }}
         run: |
           ARGS="--limit ${{ github.event.inputs.limit || '2' }}"
           if [ -n "${{ github.event.inputs.services }}" ]; then
