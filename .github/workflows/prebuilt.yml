@@ -16,6 +16,16 @@ on:
         type: boolean
         required: false
         default: false
+      linux_x64_runner:
+        description: 'Linux x64 runner（ubuntu-latest 目前是 Ubuntu 26.04；想和 arm64 统一基线可选 24.04）'
+        type: choice
+        required: false
+        default: 'ubuntu-latest'
+        options:
+          - ubuntu-latest
+          - ubuntu-26.04
+          - ubuntu-24.04
+          - ubuntu-22.04
       linux_arm_runner:
         description: 'Linux arm64 runner（GitHub 没有 ubuntu-latest-arm，必须显式指定）'
         type: choice
@@ -54,6 +64,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           MACOS_ARM64: ${{ github.event.inputs.macos_arm64 || 'false' }}
           MACOS_ARM64_RUNNER: macos-15
+          LINUX_X64_RUNNER: ${{ github.event.inputs.linux_x64_runner || 'ubuntu-latest' }}
           LINUX_ARM_RUNNER: ${{ github.event.inputs.linux_arm_runner || 'ubuntu-26.04-arm' }}
         run: |
           ARGS="--limit ${{ github.event.inputs.limit || '2' }}"
