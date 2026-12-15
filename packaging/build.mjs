@@ -163,14 +163,17 @@ const probeLibs = (requiresLibs) => {
   const extraRoots = sdk.status === 0 && sdk.stdout.trim() ? [`${sdk.stdout.trim()}/usr/include`] : [];
   for (const lib of requiresLibs) {
     const name = lib.split('/')[0];
-    const roots = [...LIB_ROOTS, ...extraRoots];
+    // brew 前缀优先：系统 SDK 里常有同名但更旧的头文件（如 unicode/uversion.h），
+    // 用 brew 的才符合「始终用最新依赖」
+    const brewRoots = [];
     for (const formula of BREW_FORMULA[name] ?? [name]) {
       const brew = spawnSync('brew', ['--prefix', formula], { encoding: 'utf8' });
       if (brew.status === 0 && brew.stdout.trim()) {
-        roots.push(`${brew.stdout.trim()}/include`);
+        brewRoots.push(`${brew.stdout.trim()}/include`);
         break;
       }
     }
+    const roots = [...brewRoots, ...LIB_ROOTS, ...extraRoots];
     const hit = roots.find((root) => existsSync(join(root, lib)));
     if (hit) {
       vars[`${name}_prefix`] = hit.replace(/\/include$/, '');
