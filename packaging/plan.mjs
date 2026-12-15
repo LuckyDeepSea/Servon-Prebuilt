@@ -285,7 +285,7 @@ for (const item of matrix) {
 }
 
 // 供 build.mjs 读取的完整规划（含 vars / sha256）
-const planOut = typeof args['plan-out'] === 'string' ? resolve(args['plan-out']) : join(ROOT, 'packaging/dist/plan.json');
+const planOut = typeof args['plan-out'] === 'string' ? resolve(args['plan-out']) : join(ROOT, 'packaging/plan.json');
 mkdirSync(dirname(planOut), { recursive: true });
 writeFileSync(planOut, `${JSON.stringify(planEntries, null, 2)}\n`);
 console.error(`规划文件：${planOut}`);

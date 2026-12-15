@@ -98,12 +98,15 @@ jobs:
           else
             echo "empty=false" >> "$GITHUB_OUTPUT"
           fi
+          # 规划文件必须生成，否则 build 阶段拿不到模板变量
+          test -f plan.json || { echo "::error::plan.json 未生成"; exit 1; }
+          echo "plan.json 条目数：$(node -e 'console.log(require("./plan.json").length)')" 
       - uses: actions/upload-artifact@v7
         with:
           name: plan
           path: |
             packaging/plan.log
-            packaging/dist/plan.json
+            packaging/plan.json
 
   build:
     needs: plan
@@ -150,6 +153,8 @@ jobs:
         with:
           name: plan
           path: plan
+      - name: 检查规划文件
+        run: ls -R plan && test -f plan/plan.json
       - name: 安装流水线依赖
         working-directory: packaging
         run: npm install

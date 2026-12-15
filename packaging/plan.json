@@ -1,0 +1,7 @@
+[
+  {
+    "service": "redis",
+    "version": "8.12.2",
+    "vars": {}
+  }
+]
