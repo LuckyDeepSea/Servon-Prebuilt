@@ -68,7 +68,10 @@ const run = (cmd, cmdArgs, opts = {}) => {
   }
   const result = spawnSync(cmd, cmdArgs, { stdio: 'pipe', encoding: 'utf8', ...opts });
   if (result.status !== 0) {
-    throw new Error(`${cmd} 失败（${result.status}）：\n${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+    // 只保留尾部：make 的错误信息在最后，前面是成千上万行编译命令
+    const tail = (text, lines = 60) => String(text ?? '').split('\n').slice(-lines).join('\n');
+    const output = [tail(result.stdout), tail(result.stderr)].filter((part) => part.trim()).join('\n');
+    throw new Error(`${cmd} 失败（退出码 ${result.status}），以下为输出末尾 ${60} 行：\n${output}`);
   }
   return result.stdout ?? '';
 };
@@ -212,6 +215,20 @@ const overridesPath = join(ROOT, 'packaging/overrides.json');
 const overrides = existsSync(overridesPath) ? JSON.parse(readFileSync(overridesPath, 'utf8')) : {};
 const platformOverride = overrides[service]?.[platformKey] ?? {};
 const removeArgs = new Set(platformOverride.remove ?? []);
+
+// 追加参数；`brew:<公式>` 会在构建时解析成 `brew --prefix <公式>`（keg-only 库需要显式前缀）
+const addArgs = (platformOverride.add ?? []).map((arg) =>
+  arg.replace(/brew:([\w@.-]+)/g, (_, formula) => {
+    const probe = spawnSync('brew', ['--prefix', formula], { encoding: 'utf8' });
+    if (probe.status !== 0 || !probe.stdout.trim()) {
+      throw new Error(`overrides.json 要求 Homebrew 包 ${formula}，但本机未安装（brew install ${formula}）`);
+    }
+    return probe.stdout.trim();
+  }),
+);
+if (addArgs.length > 0) {
+  console.log(`  覆盖：追加 ${addArgs.join(' ')}（${platformOverride._原因 ?? '平台需要'}）`);
+}
 if (removeArgs.size > 0) {
   console.log(`  覆盖：移除 ${[...removeArgs].join(' ')}（${platformOverride._原因 ?? '平台限制'}）`);
 }
@@ -338,7 +355,9 @@ mkdirSync(prefix, { recursive: true });
 
 for (const step of manifest.build.steps) {
   const program = expand(step.program, buildVars);
-  const stepArgs = expandArgs(step.args ?? [], buildVars).filter((item) => !removeArgs.has(item));
+  // 追加参数只加到第一条构建步骤（通常是 configure）
+  const base = expandArgs(step.args ?? [], buildVars).filter((item) => !removeArgs.has(item));
+  const stepArgs = step === manifest.build.steps[0] ? [...base, ...addArgs] : base;
   const cwd = step.cwd ? expand(step.cwd, buildVars) : src;
   console.log(`    · ${step.label ?? program}`);
   try {

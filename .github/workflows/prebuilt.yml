@@ -137,7 +137,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install pkg-config pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
-            libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp \
+            libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp libiconv \
             apr apr-util || true
       - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
         if: runner.os == 'macOS'
