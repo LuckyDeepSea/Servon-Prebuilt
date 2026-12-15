@@ -127,7 +127,8 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.warm_matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    # Intel macOS 26 没有 bottle，brew 要源码编译 30+ 个公式（icu4c/openssl 各 5~10 分钟），留足余量
+    timeout-minutes: 180
     env:
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       HOMEBREW_NO_ENV_HINTS: '1'
