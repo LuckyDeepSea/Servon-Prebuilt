@@ -56,7 +56,7 @@ status = "stable"
 [build]
 requires = ["cc", "make", "apr-1-config", "apu-1-config"]
 # mod_ssl / mod_http2 需要 OpenSSL；mod_rewrite 等需要 PCRE2；APR 头文件
-requires_libs = ["openssl/opensslv.h", "pcre2.h", "apr-1.0/apr.h"]
+requires_libs = ["openssl/opensslv.h", "pcre2.h", "apr-1.0/apr.h", "nghttp2/nghttp2.h"]
 notes = "源码构建需要 APR / APR-Util / PCRE2 开发库；这是扩展槽位，MVP 阶段建议优先使用 Nginx 或 Caddy"
 
 [[build.steps]]

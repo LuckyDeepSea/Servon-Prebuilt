@@ -5,6 +5,31 @@ import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+/** 头文件首段 / 工具名 → Homebrew 公式名（很多库 keg-only 且带版本后缀）。 */
+export const BREW_FORMULA = {
+  openssl: ['openssl@3', 'openssl'],
+  libxml: ['libxml2'],
+  'libxml2-config': ['libxml2'],
+  unicode: ['icu4c'],
+  png: ['libpng'],
+  'libpq-fe': ['libpq'],
+  zip: ['libzip'],
+  event2: ['libevent'],
+  yaml: ['libyaml'],
+  oniguruma: ['oniguruma'],
+  curl: ['curl'],
+  pcre2: ['pcre2'],
+  'pcre2-config': ['pcre2'],
+  'apr-1.0': ['apr'],
+  'apr-1-config': ['apr'],
+  'apu-1-config': ['apr-util'],
+  'pkg-config': ['pkg-config'],
+  nghttp2: ['nghttp2'],
+};
+
+/** macOS 系统自带、不需要 brew 的库（装了反而会盖掉系统版本）。 */
+export const MACOS_SYSTEM_LIBS = new Set(['zlib', 'sqlite3']);
+
 /** 解析 `--key value` / `--flag` 形式的参数。 */
 export const parseArgs = (argv = process.argv.slice(2)) =>
   Object.fromEntries(

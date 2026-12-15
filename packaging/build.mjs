@@ -32,7 +32,7 @@ import {
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { ROOT, parseArgs, resolveManifestDir } from './common.mjs';
+import { BREW_FORMULA, ROOT, parseArgs, resolveManifestDir } from './common.mjs';
 
 const args = parseArgs();
 const MANIFEST_DIR = resolveManifestDir(args);
@@ -137,23 +137,6 @@ const LIB_ROOTS = [
   '/usr/local/opt/openssl/include',
   '/opt/homebrew/opt/openssl/include',
 ];
-
-/** 头文件首段 → Homebrew 公式名（很多库 keg-only 且带版本后缀） */
-const BREW_FORMULA = {
-  openssl: ['openssl@3', 'openssl'],
-  libxml: ['libxml2'],
-  unicode: ['icu4c'],
-  png: ['libpng'],
-  'libpq-fe': ['libpq'],
-  zip: ['libzip'],
-  event2: ['libevent'],
-  yaml: ['libyaml'],
-  oniguruma: ['oniguruma'],
-  curl: ['curl'],
-  pcre2: ['pcre2'],
-  'apr-1.0': ['apr'],
-  zlib: ['zlib'],
-};
 
 const probeLibs = (requiresLibs) => {
   const vars = {};

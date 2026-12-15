@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+/**
+ * 按清单推导某个服务在 macOS 上需要的 Homebrew 公式（空格分隔，供 workflow 使用）。
+ *
+ * 依据：build.requires_libs（头文件）+ build.probe_prefixes（brew 公式）
+ *      + build.requires（工具）+ EXTRA（清单没表达但构建确实需要的）。
+ * 不手写整张依赖表：清单改了这里自动跟着变。
+ *
+ * 用法：node deps.mjs --service php
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse as parseToml } from 'smol-toml';
+import { BREW_FORMULA, MACOS_SYSTEM_LIBS, ROOT, parseArgs, resolveManifestDir } from './common.mjs';
+
+/** 清单的 requires_libs / requires 没表达、但 configure 确实需要的公式 */
+const EXTRA = {
+  ruby: ['libffi'], // fiddle 扩展
+  php: ['libpng'], // --enable-gd（清单只探测了 png.h）
+};
+
+const args = parseArgs();
+const service = args.service;
+if (!service) {
+  console.error('用法：node deps.mjs --service <id>');
+  process.exit(1);
+}
+
+const manifestDir = resolveManifestDir(args);
+const manifest = parseToml(readFileSync(join(manifestDir, `${service}.toml`), 'utf8'));
+const build = manifest.build ?? {};
+
+const formulas = new Set(['pkg-config']); // 探测与 configure 都要用
+const add = (name) => {
+  // 头文件可能是 `openssl/opensslv.h`（取首段）或 `pcre2.h`（去掉扩展名）
+  const key = String(name).split('/')[0].replace(/\.h$/, '');
+  if (MACOS_SYSTEM_LIBS.has(key)) return;
+  for (const formula of BREW_FORMULA[key] ?? [key]) {
+    formulas.add(formula);
+    return;
+  }
+};
+
+for (const header of build.requires_libs ?? []) add(header);
+for (const tool of build.requires ?? []) {
+  if (BREW_FORMULA[tool]) formulas.add(BREW_FORMULA[tool][0]);
+}
+for (const item of build.probe_prefixes ?? []) formulas.add(item.brew);
+for (const formula of EXTRA[service] ?? []) formulas.add(formula);
+
+process.stdout.write([...formulas].sort().join(' '));

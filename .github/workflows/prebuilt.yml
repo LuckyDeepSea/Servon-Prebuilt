@@ -130,6 +130,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
+      - name: 安装流水线依赖
+        working-directory: packaging
+        run: npm ci
       - name: 安装构建依赖（Linux）
         if: runner.os == 'Linux'
         run: |
@@ -156,22 +159,25 @@ jobs:
           key: brew-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/prebuilt.yml') }}
           restore-keys: |
             brew-${{ runner.os }}-${{ runner.arch }}-
+      - name: 按清单推导需要的 Homebrew 公式（macOS）
+        if: runner.os == 'macOS'
+        id: deps
+        run: |
+          FORMULAS="$(node packaging/deps.mjs --service ${{ matrix.service }})"
+          echo "formulas=$FORMULAS" >> "$GITHUB_OUTPUT"
+          echo "本服务需要：$FORMULAS"
       - name: 安装构建依赖（macOS）
         if: runner.os == 'macOS'
         run: |
-          # 缓存命中时这些公式已就位，brew install 会直接跳过
-          FORMULAS="pkg-config pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq \
-            libpng jpeg freetype libyaml libffi readline sqlite libevent nghttp2 gmp libiconv \
-            apr apr-util"
           # brew install 默认就会把「已装但过期」的公式升级到最新
           # （除非设置 HOMEBREW_NO_INSTALL_UPGRADE，我们没设），所以不需要额外 upgrade
-          brew install $FORMULAS || true
+          brew install ${{ steps.deps.outputs.formulas }} || true
       - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
         if: runner.os == 'macOS'
         run: |
           # 注意：同名变量多次写 $GITHUB_ENV 只有最后一次生效，必须先在 shell 里累加再写一次
           PKG_PATH=""
-          for f in libxml2 apr apr-util openssl@3 icu4c libpq oniguruma libzip curl; do
+          for f in ${{ steps.deps.outputs.formulas }}; do
             prefix="$(brew --prefix "$f" 2>/dev/null || true)"
             [ -n "$prefix" ] || continue
             [ -d "$prefix/bin" ] && echo "$prefix/bin" >> "$GITHUB_PATH"
@@ -191,9 +197,6 @@ jobs:
           echo "工作区：$GITHUB_WORKSPACE"
           ls -R "$GITHUB_WORKSPACE/plan"
           test -f "$GITHUB_WORKSPACE/plan/plan.json"
-      - name: 安装流水线依赖
-        working-directory: packaging
-        run: npm ci
       - name: 构建免编译包
         working-directory: packaging
         run: |
