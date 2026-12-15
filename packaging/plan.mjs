@@ -248,21 +248,16 @@ console.error(`待构建：${matrix.length} 个（服务 × 版本）`);
 
 // GitHub Actions 矩阵
 // runner 标签：Linux 固定 22.04（glibc 2.35 基线，兼容旧发行版），其余用最新镜像
-// macOS arm64 runner 可用性因账号/区域而异：MACOS_ARM64=true 时才排任务
-const MACOS_ARM64 = /^(1|true|yes|on)$/i.test(process.env.MACOS_ARM64 ?? '');
-const MACOS_ARM64_RUNNER = process.env.MACOS_ARM64_RUNNER || 'macos-15';
+const MACOS_ARM64_RUNNER = process.env.MACOS_ARM64_RUNNER || 'macos-26';
 // macos-13 已下线；Intel 标签现在是 macos-15-intel / macos-26-intel
-const MACOS_X64_RUNNER = process.env.MACOS_X64_RUNNER || 'macos-15-intel';
+const MACOS_X64_RUNNER = process.env.MACOS_X64_RUNNER || 'macos-26-intel';
 const LINUX_X64_RUNNER = process.env.LINUX_X64_RUNNER || 'ubuntu-latest';
 // GitHub 没有 ubuntu-latest-arm：ARM 必须显式指定，默认可用 LINUX_ARM_RUNNER 覆盖
 const LINUX_ARM_RUNNER = process.env.LINUX_ARM_RUNNER || 'ubuntu-26.04-arm';
 
 const TARGETS = [
   { os: MACOS_X64_RUNNER, target_os: 'darwin', arch: 'x64', key: 'macos-x86_64' },
-  // 账号拿不到 arm64 macOS runner 时留空，直接跳过（Servon 会回落到源码构建）
-  ...(MACOS_ARM64
-    ? [{ os: MACOS_ARM64_RUNNER, target_os: 'darwin', arch: 'arm64', key: 'macos-aarch64' }]
-    : []),
+  { os: MACOS_ARM64_RUNNER, target_os: 'darwin', arch: 'arm64', key: 'macos-aarch64' },
   { os: LINUX_X64_RUNNER, target_os: 'linux', arch: 'x64', key: 'linux-x86_64' },
   { os: LINUX_ARM_RUNNER, target_os: 'linux', arch: 'arm64', key: 'linux-aarch64' },
   { os: 'windows-latest', target_os: 'win32', arch: 'x64', key: 'windows-x86_64' },
