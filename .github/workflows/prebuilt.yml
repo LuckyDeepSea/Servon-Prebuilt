@@ -114,7 +114,8 @@ jobs:
   warm-macos:
     name: "🔥 预热 Homebrew（${{ matrix.label }}）"
     needs: plan
-    if: needs.plan.outputs.empty != 'true'
+    # 只有本轮确实有 macOS 任务才预热（空矩阵会让 job 直接报错）
+    if: needs.plan.outputs.matrix_macos != '{"include":[]}'
     strategy:
       fail-fast: false
       matrix:
@@ -125,6 +126,10 @@ jobs:
             runner: ${{ github.event.inputs.macos_x64_runner || 'macos-26-intel' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -155,7 +160,7 @@ jobs:
   build-macos:
     name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
     needs: [plan, warm-macos]
-    if: needs.plan.outputs.empty != 'true'
+    if: needs.plan.outputs.matrix_macos != '{"include":[]}'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix_macos) }}
@@ -182,7 +187,7 @@ jobs:
   build:
     name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
     needs: plan
-    if: needs.plan.outputs.empty != 'true'
+    if: needs.plan.outputs.matrix_other != '{"include":[]}'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix_other) }}
