@@ -171,12 +171,20 @@ if (!manifest.build?.steps?.length) {
 }
 const entry = (manifest.versions ?? []).find((item) => item.version === version);
 
-// plan.mjs 传来的完整条目：发现时抓到的模板变量（如 {series}）与源码校验和
+// plan.mjs 传来的完整条目：发现时抓到的模板变量（如 {series}）与源码校验和。
+// 找不到文件必须报错——静默跳过会让模板变量缺失，报成「变量未提供」这种误导性错误。
 let planEntry = null;
-if (typeof args.plan === 'string' && existsSync(args.plan)) {
-  const entries = JSON.parse(readFileSync(args.plan, 'utf8'));
+if (typeof args.plan === 'string') {
+  const candidates = [args.plan, join(args.plan, 'plan.json'), join(args.plan, 'dist/plan.json')];
+  const planFile = candidates.find((candidate) => existsSync(candidate));
+  if (!planFile) {
+    throw new Error(`--plan 指定的规划文件不存在：${args.plan}（已尝试 ${candidates.join('、')}）`);
+  }
+  const entries = JSON.parse(readFileSync(planFile, 'utf8'));
   planEntry = entries.find((item) => item.service === service && item.version === version) ?? null;
-  if (!planEntry) console.warn(`  ⚠ ${args.plan} 中没有 ${service} ${version} 的条目，按清单默认值构建`);
+  if (!planEntry) {
+    throw new Error(`${planFile} 中没有 ${service} ${version} 的条目（规划与构建任务不一致）`);
+  }
 }
 
 // 流水线侧覆盖：只按平台删参数（官方依赖不满足时用），不改应用仓库清单

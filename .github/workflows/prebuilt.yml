@@ -144,7 +144,7 @@ jobs:
             --os ${{ matrix.target_os }} \
             --arch ${{ matrix.arch }} \
             --out dist \
-            --plan plan/plan.json \
+            --plan plan \
             --base-url ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
       - uses: actions/upload-artifact@v7
         with:
