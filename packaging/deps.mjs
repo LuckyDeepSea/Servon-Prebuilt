@@ -15,8 +15,7 @@ import { BREW_FORMULA, MACOS_SYSTEM_LIBS, ROOT, parseArgs, resolveManifestDir } 
 
 /** 清单的 requires_libs / requires 没表达、但 configure 确实需要的公式 */
 const EXTRA = {
-  ruby: ['libffi'], // fiddle 扩展
-  php: ['libpng'], // --enable-gd（清单只探测了 png.h）
+  ruby: ['libffi'], // fiddle 扩展（清单的 requires_libs 没声明）
 };
 
 const args = parseArgs();
@@ -35,10 +34,11 @@ const add = (name) => {
   // 头文件可能是 `openssl/opensslv.h`（取首段）或 `pcre2.h`（去掉扩展名）
   const key = String(name).split('/')[0].replace(/\.h$/, '');
   if (MACOS_SYSTEM_LIBS.has(key)) return;
-  for (const formula of BREW_FORMULA[key] ?? [key]) {
-    formulas.add(formula);
-    return;
+  const mapped = BREW_FORMULA[key];
+  if (!mapped) {
+    console.error(`  ⚠ ${service}：${name} 没有公式映射，按原名尝试 brew install ${key}`);
   }
+  formulas.add((mapped ?? [key])[0]);
 };
 
 for (const header of build.requires_libs ?? []) add(header);
