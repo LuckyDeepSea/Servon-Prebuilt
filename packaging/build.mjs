@@ -343,11 +343,11 @@ if (!dryRun) {
 // ---------------------------------------------------------------- 3. 构建（复用清单的 build.steps）
 
 console.log('  构建…');
-// 按 CPU / 内存收敛并行度：私有仓库的 runner 只有 2 vCPU / 8 GB，-j4 容易 OOM
+// 并行度：与 Servon 端 build_jobs() 同一套公式（清单用 `?if:jobs:-j{jobs}` 声明）
 const cpuCount = nodeOs.cpus().length;
-const memGb = nodeOs.totalmem() / 1024 ** 3;
-const safeJobs = Math.max(1, Math.min(4, cpuCount, Math.floor(memGb / 2)));
-console.log(`    机器：${cpuCount} 核 / ${memGb.toFixed(1)} GB → make -j${safeJobs}`);
+const memGib = Math.floor(nodeOs.totalmem() / 1024 ** 3);
+const safeJobs = Math.max(1, Math.min(8, cpuCount, Math.max(1, Math.floor(memGib / 2))));
+console.log(`    机器：${cpuCount} 核 / ${memGib} GiB → make -j${safeJobs}`);
 
 const build = manifest.build;
 // 工具预检默认严格（`which` 可靠、报错可操作）；
@@ -382,17 +382,14 @@ if (missingLibs.length > 0) {
 for (const [key, value] of Object.entries(libVars)) {
   console.log(`    库前缀 ${key}=${value}`);
 }
-const buildVars = { ...vars, ...libVars, src, prefix };
+const buildVars = { ...vars, ...libVars, src, prefix, jobs: String(safeJobs) };
 if (!dryRun) rmSync(prefix, { recursive: true, force: true });
 mkdirSync(prefix, { recursive: true });
 
 for (const step of manifest.build.steps) {
   const program = expand(step.program, buildVars);
   // 追加参数只加到第一条构建步骤（通常是 configure）
-  const base = expandArgs(step.args ?? [], buildVars)
-    .filter((item) => !removeArgs.has(item))
-    // 清单写死的 -jN 按机器资源收敛
-    .map((item) => (/^-j\d+$/.test(item) ? `-j${safeJobs}` : item));
+  const base = expandArgs(step.args ?? [], buildVars).filter((item) => !removeArgs.has(item));
   const stepArgs = step === manifest.build.steps[0] ? [...base, ...addArgs] : base;
   const cwd = step.cwd ? expand(step.cwd, buildVars) : src;
   console.log(`    · ${step.label ?? program}`);

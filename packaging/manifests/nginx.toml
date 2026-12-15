@@ -90,7 +90,7 @@ timeout_secs = 900
 [[build.steps]]
 label = "编译"
 program = "make"
-args = ["-j4"]
+args = ["?if:jobs:-j{jobs}"]
 cwd = "{src}"
 timeout_secs = 1800
 

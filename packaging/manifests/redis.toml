@@ -68,7 +68,7 @@ notes = "Redis 官方不提供 macOS/Linux 预编译包，Servon 会在本地编
 [[build.steps]]
 label = "编译"
 program = "make"
-args = ["-C", "{src}/src", "-j4", "MALLOC=libc"]
+args = ["-C", "{src}/src", "?if:jobs:-j{jobs}", "MALLOC=libc"]
 timeout_secs = 1800
 
 [[build.steps]]
