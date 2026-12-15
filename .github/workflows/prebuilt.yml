@@ -1,0 +1,136 @@
+name: prebuilt
+
+on:
+  workflow_dispatch:
+    inputs:
+      services:
+        description: '只构建指定服务（逗号分隔，留空=全部需要源码构建的服务）'
+        required: false
+        default: ''
+      limit:
+        description: '每个服务构建最近几个版本'
+        required: false
+        default: '2'
+  schedule:
+    - cron: '0 4 * * 1'   # 每周一自动跑一轮
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      empty: ${{ steps.plan.outputs.empty }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: 安装规划依赖
+        working-directory: packaging
+        run: npm install
+      - name: 自动检测最新版本并生成构建矩阵
+        id: plan
+        working-directory: packaging
+        env:
+          # 提高 GitHub API 限流（匿名 60 次/小时 → 5000 次/小时）
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ARGS="--limit ${{ github.event.inputs.limit || '2' }}"
+          if [ -n "${{ github.event.inputs.services }}" ]; then
+            ARGS="$ARGS --services ${{ github.event.inputs.services }}"
+          fi
+          MATRIX=$(node plan.mjs $ARGS 2>plan.log)
+          cat plan.log
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          if [ "$MATRIX" = '{"include":[]}' ]; then
+            echo "empty=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "empty=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan
+          path: packaging/plan.log
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.empty != 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: 安装构建依赖（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential patchelf file \
+            libpcre2-dev zlib1g-dev libssl-dev libxml2-dev libcurl4-openssl-dev \
+            libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev
+      - name: 安装构建依赖（macOS）
+        if: runner.os == 'macOS'
+        run: brew install pcre2 openssl@3 libxml2 curl oniguruma libzip icu4c libpq libpng jpeg freetype || true
+      - name: 安装流水线依赖
+        working-directory: packaging
+        run: npm install
+      - name: 构建免编译包
+        working-directory: packaging
+        run: |
+          node build.mjs \
+            --service ${{ matrix.service }} \
+            --version ${{ matrix.version }} \
+            --os ${{ matrix.target_os }} \
+            --arch ${{ matrix.arch }} \
+            --out dist \
+            --base-url ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt-${{ matrix.service }}-${{ matrix.version }}-${{ matrix.target_os }}-${{ matrix.arch }}
+          path: packaging/dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.empty != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          pattern: prebuilt-*
+          merge-multiple: false
+      - name: 合并各平台索引
+        run: |
+          node -e '
+            const fs = require("fs");
+            const merged = { schema: 1, updated_at: new Date().toISOString(), services: {} };
+            for (const dir of fs.readdirSync("assets")) {
+              const p = `assets/${dir}/index.json`;
+              if (!fs.existsSync(p)) continue;
+              const data = JSON.parse(fs.readFileSync(p, "utf8"));
+              for (const [svc, versions] of Object.entries(data.services)) {
+                const list = (merged.services[svc] ??= []);
+                for (const v of versions) {
+                  const hit = list.find((x) => x.version === v.version);
+                  if (hit) {
+                    const seen = new Set((hit.artifacts ?? []).map((a) => `${a.os}-${a.arch}`));
+                    hit.artifacts = [...(hit.artifacts ?? []), ...(v.artifacts ?? []).filter((a) => !seen.has(`${a.os}-${a.arch}`))];
+                  } else list.push(v);
+                }
+              }
+            }
+            fs.writeFileSync("index.json", JSON.stringify(merged, null, 2));
+            console.log("合并服务：", Object.keys(merged.services).join(", "));
+          '
+      - name: 发布到 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view prebuilt >/dev/null 2>&1 || gh release create prebuilt --title "Servon 预编译包" --notes "自动构建的免编译安装包与版本索引"
+          gh release upload prebuilt index.json assets/*/*.tar.gz --clobber

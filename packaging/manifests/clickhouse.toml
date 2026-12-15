@@ -1,0 +1,97 @@
+schema = 1
+id = "clickhouse"
+name = "ClickHouse"
+category = "database"
+description = "列式分析数据库（官方仅提供 Linux x86_64 预编译包）"
+homepage = "https://clickhouse.com"
+docs = "https://clickhouse.com/docs"
+tags = ["olap", "analytics", "database"]
+kind = "service"
+db_engine = "clickhouse"
+multi_instance = true
+
+[default_ports]
+client = 9000
+http = 8123
+
+[bin]
+server = "usr/bin/clickhouse"
+
+[[sources]]
+id = "global"
+name = "ClickHouse 官方包仓库"
+base = "https://packages.clickhouse.com/tgz/stable"
+region = "global"
+
+[platforms."linux-x86_64"]
+url = "{source}/clickhouse-common-static-{version}-amd64.tgz"
+strip_components = 0
+
+[[versions]]
+version = "24.10.4.191"
+status = "latest"
+release_date = "2024-11-26"
+
+[[versions]]
+version = "24.8.4.13"
+status = "stable"
+release_date = "2024-09-02"
+
+[start]
+program = "{bin:server}"
+args = [
+  "server",
+  "--",
+  "--path={data}",
+  "--http_port={port:http}",
+  "--tcp_port={port:client}",
+  "--listen_host=127.0.0.1",
+  "--logger.console=1",
+  "--logger.level={field:log_level}",
+]
+ready_timeout_secs = 60
+grace_secs = 20
+
+[start.health]
+type = "http"
+url = "http://127.0.0.1:{port:http}/ping"
+expect_status = 200
+
+[init]
+requires_empty_data = false
+
+[config]
+file = ""
+syntax = "raw"
+
+[[config.fields]]
+key = "log_level"
+label = "日志级别"
+field_type = "select"
+default = "information"
+options = [
+  { value = "trace", label = "trace" },
+  { value = "debug", label = "debug" },
+  { value = "information", label = "information" },
+  { value = "warning", label = "warning" },
+  { value = "error", label = "error" },
+]
+
+[db]
+engine = "clickhouse"
+superuser = "default"
+connection_template = "http://{host}:{port}"
+default_databases = ["default", "system"]
+
+[[db.clients]]
+id = "cli"
+name = "clickhouse client"
+kind = "cli"
+target = "{bin:server}"
+args = ["client", "--host", "{host}", "--port", "{port:client}"]
+
+[[db.clients]]
+id = "url"
+name = "HTTP 端点"
+kind = "url"
+target = "http://{host}:{port}"

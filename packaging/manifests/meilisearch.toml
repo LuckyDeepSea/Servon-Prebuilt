@@ -1,0 +1,101 @@
+schema = 1
+id = "meilisearch"
+name = "Meilisearch"
+category = "search"
+description = "开箱即用的全文搜索引擎（Rust 实现）"
+homepage = "https://www.meilisearch.com"
+docs = "https://www.meilisearch.com/docs"
+tags = ["search", "full-text"]
+kind = "service"
+db_engine = "meilisearch"
+multi_instance = true
+
+[default_ports]
+http = 7700
+
+[bin]
+server = "meilisearch"
+
+[[sources]]
+id = "global"
+name = "GitHub Releases"
+base = "https://github.com/meilisearch/meilisearch/releases/download"
+region = "global"
+
+[platforms."macos-aarch64"]
+url = "{source}/v{version}/meilisearch-macos-apple-silicon"
+archive = "none"
+file_name = "meilisearch"
+
+[platforms."macos-x86_64"]
+url = "{source}/v{version}/meilisearch-macos-amd64"
+archive = "none"
+file_name = "meilisearch"
+
+[platforms."linux-x86_64"]
+url = "{source}/v{version}/meilisearch-linux-amd64"
+archive = "none"
+file_name = "meilisearch"
+
+[platforms."linux-aarch64"]
+url = "{source}/v{version}/meilisearch-linux-aarch64"
+archive = "none"
+file_name = "meilisearch"
+
+[platforms."windows-x86_64"]
+url = "{source}/v{version}/meilisearch-windows-amd64.exe"
+archive = "none"
+file_name = "meilisearch.exe"
+bin = { server = "meilisearch.exe" }
+
+[[versions]]
+version = "1.60.1"
+status = "latest"
+
+[[versions]]
+version = "1.59.0"
+status = "stable"
+
+[start]
+program = "{bin:server}"
+ready_timeout_secs = 30
+grace_secs = 10
+
+[start.env]
+MEILI_DB_PATH = "{data}"
+MEILI_HTTP_ADDR = "127.0.0.1:{port:http}"
+MEILI_MASTER_KEY = "{password}"
+MEILI_ENV = "development"
+MEILI_NO_ANALYTICS = "true"
+
+[start.health]
+type = "http"
+url = "http://127.0.0.1:{port:http}/health"
+expect_status = 200
+
+[init]
+requires_empty_data = false
+
+[db]
+engine = "meilisearch"
+superuser = "masterKey"
+connection_template = "http://{host}:{port}"
+default_databases = []
+
+[[db.clients]]
+id = "url"
+name = "HTTP 端点（可粘贴到 SDK 配置）"
+kind = "url"
+target = "http://{host}:{port}"
+
+[[db.clients]]
+id = "dashboard"
+name = "打开内置搜索面板"
+kind = "url"
+target = "http://{host}:{port}/"
+
+[latest]
+eol_api = "meilisearch"
+kind = "github"
+repo = "meilisearch/meilisearch"
+strip_prefix = "v"

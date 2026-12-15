@@ -1,0 +1,106 @@
+schema = 1
+id = "caddy"
+name = "Caddy"
+category = "web"
+description = "自动 HTTPS 的现代 Web 服务器，配置极简"
+homepage = "https://caddyserver.com"
+docs = "https://caddyserver.com/docs/"
+tags = ["web", "reverse-proxy", "auto-https"]
+kind = "service"
+web_server = "caddy"
+multi_instance = true
+
+[default_ports]
+http = 8080
+https = 8443
+admin = 2019
+
+[bin]
+server = "caddy"
+
+[[sources]]
+id = "global"
+name = "GitHub Releases"
+base = "https://github.com/caddyserver/caddy/releases/download"
+region = "global"
+
+[platforms."macos-aarch64"]
+url = "{source}/v{version}/caddy_{version}_mac_arm64.tar.gz"
+strip_components = 0
+
+[platforms."macos-x86_64"]
+url = "{source}/v{version}/caddy_{version}_mac_amd64.tar.gz"
+strip_components = 0
+
+[platforms."linux-x86_64"]
+url = "{source}/v{version}/caddy_{version}_linux_amd64.tar.gz"
+strip_components = 0
+
+[platforms."linux-aarch64"]
+url = "{source}/v{version}/caddy_{version}_linux_arm64.tar.gz"
+strip_components = 0
+
+[platforms."windows-x86_64"]
+url = "{source}/v{version}/caddy_{version}_windows_amd64.zip"
+strip_components = 0
+bin = { server = "caddy.exe" }
+
+[[versions]]
+version = "2.11.9"
+status = "latest"
+
+[[versions]]
+version = "2.11.8"
+status = "stable"
+
+[start]
+program = "{bin:server}"
+args = ["run", "--config", "{config}", "--adapter", "caddyfile"]
+ready_timeout_secs = 30
+grace_secs = 10
+
+[start.env]
+XDG_DATA_HOME = "{data}"
+XDG_CONFIG_HOME = "{etc}"
+XDG_CACHE_HOME = "{tmp}"
+
+[start.health]
+type = "http"
+url = "http://127.0.0.1:{port:admin}/config/"
+expect_status = 200
+
+[init]
+requires_empty_data = false
+writes_marker = false
+
+[config]
+file = "Caddyfile"
+syntax = "raw"
+validate = ["{bin:server}", "validate", "--config", "{config}", "--adapter", "caddyfile"]
+
+template = '''
+# Servon 托管配置：Caddy {{ version }} · 实例 {{ instance }}
+{
+	admin 127.0.0.1:{{ ports.admin }}
+	auto_https off
+	http_port {{ ports.http }}
+	https_port {{ ports.https }}
+	order php_fastcgi before file_server
+}
+
+import {{ paths.etc }}/sites-enabled/*.caddyfile
+'''
+
+[[config.fields]]
+key = "placeholder"
+label = "占位字段"
+field_type = "string"
+default = ""
+restart = "none"
+description = "Caddy 全局选项由上方模板管理；站点配置请在「站点与域名」页维护"
+
+[latest]
+eol_api = "caddy"
+kind = "github"
+repo = "caddyserver/caddy"
+strip_prefix = "v"

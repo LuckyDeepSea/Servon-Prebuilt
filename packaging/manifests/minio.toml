@@ -1,0 +1,52 @@
+schema = 1
+id = "minio"
+name = "MinIO"
+category = "storage"
+description = "兼容 S3 协议的对象存储服务（开源版已归档，官方不再提供下载）"
+homepage = "https://min.io"
+docs = "https://github.com/minio/minio"
+tags = ["s3", "object-storage", "archived"]
+kind = "service"
+multi_instance = true
+
+[default_ports]
+http = 9000
+console = 9001
+
+[bin]
+server = "minio"
+
+[[sources]]
+id = "global"
+name = "MinIO 官方下载"
+base = "https://dl.min.io/server/minio/release"
+region = "global"
+
+# MinIO 开源版（Server / mc / KES）已被官方归档，dl.min.io 对所有社区产物返回 410 Gone，
+# 因此这里不再声明任何平台产物：界面会显示「当前平台不可用」。
+# 若后续官方恢复下载或改用其他分发渠道，只需在 manifest/local/minio.toml 中补充 [platforms.*]。
+
+[[versions]]
+version = "latest"
+status = "eol"
+notes = "开源版已归档：dl.min.io 返回 410 Gone，暂无官方可用产物；可改用容器或自建对象存储"
+
+[start]
+program = "{bin:server}"
+args = ["server", "{data}", "--address", "127.0.0.1:{port:http}", "--console-address", "127.0.0.1:{port:console}"]
+ready_timeout_secs = 30
+grace_secs = 10
+
+[start.env]
+MINIO_ROOT_USER = "{user}"
+MINIO_ROOT_PASSWORD = "{password}"
+MINIO_BROWSER = "on"
+
+[start.health]
+type = "http"
+url = "http://127.0.0.1:{port:http}/minio/health/live"
+expect_status = 200
+
+[init]
+requires_empty_data = false
+writes_marker = false

@@ -1,0 +1,73 @@
+schema = 1
+id = "sqlite"
+name = "SQLite"
+category = "database"
+description = "嵌入式文件数据库；Servon 提供本地库文件管理与备份入口"
+homepage = "https://www.sqlite.org"
+docs = "https://www.sqlite.org/docs.html"
+tags = ["sql", "embedded", "database"]
+kind = "runtime"
+db_engine = "sqlite"
+multi_instance = true
+
+[bin]
+client = "sqlite3"
+
+[[sources]]
+id = "global"
+name = "SQLite 官方下载"
+base = "https://www.sqlite.org"
+region = "global"
+
+[platforms."macos-aarch64"]
+url = "{source}/{year}/sqlite-tools-osx-arm64-{version}.zip"
+strip_components = 0
+
+[platforms."macos-x86_64"]
+url = "{source}/{year}/sqlite-tools-osx-x64-{version}.zip"
+strip_components = 0
+
+[platforms."linux-x86_64"]
+url = "{source}/{year}/sqlite-tools-linux-x64-{version}.zip"
+strip_components = 0
+
+[platforms."windows-x86_64"]
+url = "{source}/{year}/sqlite-tools-win-x64-{version}.zip"
+strip_components = 0
+bin = { client = "sqlite3.exe" }
+
+[[versions]]
+version = "3460100"
+status = "latest"
+release_date = "2024-08-13"
+vars = { year = "2024" }
+notes = "版本号沿用 SQLite 官方构建号（对应 3.46.1）"
+
+[[versions]]
+version = "3450100"
+status = "stable"
+release_date = "2024-01-15"
+vars = { year = "2024" }
+
+[init]
+requires_empty_data = false
+
+[db]
+engine = "sqlite"
+superuser = ""
+client = "client"
+connection_template = "sqlite://{data}/main.db"
+default_databases = ["main"]
+
+[[db.clients]]
+id = "cli"
+name = "sqlite3 命令行（打开 main.db）"
+kind = "cli"
+target = "{bin:client}"
+args = ["{data}/main.db"]
+
+[[db.clients]]
+id = "url"
+name = "库文件路径"
+kind = "url"
+target = "sqlite://{data}/main.db"

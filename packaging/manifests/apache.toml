@@ -1,0 +1,217 @@
+schema = 1
+id = "apache"
+name = "Apache HTTP Server"
+category = "web"
+description = "经典 Web 服务器，支持 .htaccess 与 mod_rewrite（扩展槽位，源码构建）"
+homepage = "https://httpd.apache.org"
+docs = "https://httpd.apache.org/docs/"
+tags = ["web", "htaccess", "reverse-proxy"]
+kind = "service"
+web_server = "apache"
+multi_instance = true
+
+[default_ports]
+http = 8080
+https = 8443
+
+[bin]
+server = "bin/httpd"
+
+[[sources]]
+id = "global"
+name = "Apache 官方归档"
+base = "https://archive.apache.org/dist/httpd"
+region = "global"
+
+[[sources]]
+id = "cn"
+name = "华为云镜像"
+base = "https://mirrors.huaweicloud.com/apache/httpd"
+region = "cn"
+
+[platforms."macos-aarch64"]
+url = "{source}/httpd-{version}.tar.gz"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/httpd-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/httpd-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/httpd-{version}.tar.gz"
+strip_components = 1
+
+[[versions]]
+version = "2.4.72"
+status = "latest"
+
+[[versions]]
+version = "2.4.71"
+status = "stable"
+
+[build]
+requires = ["cc", "make", "apr-1-config", "apu-1-config"]
+# mod_ssl / mod_http2 需要 OpenSSL；mod_rewrite 等需要 PCRE2；APR 头文件
+requires_libs = ["openssl/opensslv.h", "pcre2.h", "apr-1.0/apr.h"]
+notes = "源码构建需要 APR / APR-Util / PCRE2 开发库；这是扩展槽位，MVP 阶段建议优先使用 Nginx 或 Caddy"
+
+[[build.steps]]
+label = "配置"
+program = "./configure"
+args = ["--prefix={prefix}", "--enable-so", "--enable-ssl", "--enable-http2", "--with-mpm=event", "--enable-rewrite", "--enable-proxy", "--enable-proxy-fcgi"]
+cwd = "{src}"
+timeout_secs = 900
+
+[[build.steps]]
+label = "编译"
+program = "make"
+args = ["-j4"]
+cwd = "{src}"
+timeout_secs = 1800
+
+[[build.steps]]
+label = "安装"
+program = "make"
+args = ["install"]
+cwd = "{src}"
+timeout_secs = 600
+
+[start]
+program = "{bin:server}"
+args = ["-f", "{config}", "-DFOREGROUND"]
+ready_timeout_secs = 30
+grace_secs = 10
+
+[start.health]
+type = "http"
+url = "http://127.0.0.1:{port:http}/"
+expect_status = 0
+
+[init]
+requires_empty_data = false
+writes_marker = false
+
+[config]
+file = "httpd.conf"
+syntax = "nginx"
+validate = ["{bin:server}", "-t", "-f", "{config}"]
+
+template = '''
+# Servon 托管配置：Apache {{ version }} · 实例 {{ instance }}
+ServerRoot "{{ paths.install }}"
+ServerName localhost
+Listen {{ ports.http }}
+Listen {{ ports.https }}
+PidFile "{{ paths.run }}/apache-{{ instance }}.pid"
+ErrorLog "{{ paths.logs }}/error.log"
+LogLevel {{ fields.log_level }}
+ServerTokens {{ 'On' if fields.server_tokens else 'Prod' }}
+Timeout {{ fields.timeout }}
+KeepAliveTimeout {{ fields.keep_alive_timeout }}
+
+{% if os == 'windows' %}
+LoadModule mpm_winnt_module modules/mod_mpm_winnt.so
+{% else %}
+LoadModule mpm_event_module modules/mod_mpm_event.so
+{% endif %}
+LoadModule authz_core_module modules/mod_authz_core.so
+{% if os != 'windows' %}
+LoadModule unixd_module modules/mod_unixd.so
+{% endif %}
+LoadModule dir_module modules/mod_dir.so
+LoadModule mime_module modules/mod_mime.so
+LoadModule log_config_module modules/mod_log_config.so
+LoadModule alias_module modules/mod_alias.so
+LoadModule rewrite_module modules/mod_rewrite.so
+LoadModule proxy_module modules/mod_proxy.so
+LoadModule proxy_http_module modules/mod_proxy_http.so
+LoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so
+LoadModule ssl_module modules/mod_ssl.so
+LoadModule http2_module modules/mod_http2.so
+LoadModule headers_module modules/mod_headers.so
+LoadModule expires_module modules/mod_expires.so
+LoadModule deflate_module modules/mod_deflate.so
+LoadModule autoindex_module modules/mod_autoindex.so
+LoadModule env_module modules/mod_env.so
+LoadModule setenvif_module modules/mod_setenvif.so
+
+TypesConfig conf/mime.types
+DirectoryIndex index.php index.html index.htm
+
+<Directory />
+    AllowOverride none
+    Require all denied
+</Directory>
+
+DocumentRoot "{{ paths.sites }}"
+<Directory "{{ paths.sites }}">
+    Options Indexes FollowSymLinks
+    AllowOverride {{ fields.allow_override }}
+    Require all granted
+</Directory>
+
+LogFormat "%h %l %u %t \"%r\" %>s %b" common
+CustomLog "{{ paths.logs }}/access.log" common
+
+IncludeOptional {{ paths.etc }}/sites-enabled/*.conf
+'''
+
+[[config.fields]]
+key = "log_level"
+label = "日志级别"
+field_type = "select"
+default = "warn"
+restart = "reload"
+options = [
+  { value = "debug", label = "debug" },
+  { value = "info", label = "info" },
+  { value = "notice", label = "notice" },
+  { value = "warn", label = "warn（默认）" },
+  { value = "error", label = "error" },
+]
+
+[[config.fields]]
+key = "server_tokens"
+label = "显示版本号"
+field_type = "boolean"
+default = false
+
+[[config.fields]]
+key = "timeout"
+label = "请求超时"
+field_type = "number"
+default = 60
+min = 1
+max = 3600
+unit = "秒"
+
+[[config.fields]]
+key = "keep_alive_timeout"
+label = "长连接超时"
+field_type = "number"
+default = 5
+min = 0
+max = 3600
+unit = "秒"
+
+[[config.fields]]
+key = "allow_override"
+label = ".htaccess 覆盖"
+field_type = "select"
+default = "All"
+options = [
+  { value = "All", label = "All（启用 .htaccess）" },
+  { value = "None", label = "None（禁用 .htaccess）" },
+]
+
+[latest]
+eol_api = "apache-http-server"
+github_pattern = '(?m)^(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "apache/httpd"
+kind = "listing"
+url = "https://archive.apache.org/dist/httpd/"
+pattern = 'httpd-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'

@@ -1,0 +1,77 @@
+schema = 1
+id = "go"
+name = "Go"
+category = "runtime"
+description = "Go 工具链，支持多版本并存与 GOPATH 隔离"
+homepage = "https://go.dev"
+docs = "https://pkg.go.dev"
+tags = ["go", "golang", "runtime"]
+kind = "runtime"
+runtime = "go"
+multi_instance = true
+
+[bin]
+go = "bin/go"
+gofmt = "bin/gofmt"
+
+[env]
+GOROOT = "{install}"
+GOPATH = "{data}/gopath"
+GOBIN = "{data}/gopath/bin"
+GOMODCACHE = "{data}/gopath/pkg/mod"
+PATH = "{install}/bin:{data}/gopath/bin:$PATH"
+
+[[sources]]
+id = "global"
+name = "Go 官方下载"
+base = "https://go.dev/dl"
+region = "global"
+
+[[sources]]
+id = "cn"
+name = "阿里云镜像"
+base = "https://mirrors.aliyun.com/golang"
+region = "cn"
+
+[platforms."macos-aarch64"]
+url = "{source}/go{version}.darwin-arm64.tar.gz"
+checksum_url = "{source}/go{version}.darwin-arm64.tar.gz.sha256"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/go{version}.darwin-amd64.tar.gz"
+checksum_url = "{source}/go{version}.darwin-amd64.tar.gz.sha256"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/go{version}.linux-amd64.tar.gz"
+checksum_url = "{source}/go{version}.linux-amd64.tar.gz.sha256"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/go{version}.linux-arm64.tar.gz"
+checksum_url = "{source}/go{version}.linux-arm64.tar.gz.sha256"
+strip_components = 1
+
+[platforms."windows-x86_64"]
+url = "{source}/go{version}.windows-amd64.zip"
+checksum_url = "{source}/go{version}.windows-amd64.zip.sha256"
+strip_components = 1
+bin = { go = "bin/go.exe", gofmt = "bin/gofmt.exe" }
+
+[[versions]]
+version = "1.27.5"
+status = "latest"
+
+[[versions]]
+version = "1.26.12"
+status = "stable"
+
+[latest]
+eol_api = "go"
+github_pattern = '(?m)^go(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "golang/go"
+kind = "json"
+url = "https://go.dev/dl/?mode=json&include=all"
+json_field = "version"
+strip_prefix = "go"

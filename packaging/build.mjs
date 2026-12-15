@@ -1,0 +1,258 @@
+#!/usr/bin/env node
+/**
+ * Servon 预编译流水线：把「只能源码构建」的服务编译成各平台免编译包。
+ *
+ * 流程：读内置清单 → 下载源码并校验 → 按清单 build.steps 构建到哨兵前缀 →
+ *       收集并改写动态库依赖（macOS install_name_tool / Linux patchelf）→
+ *       ad-hoc 签名（arm64 必需）→ 打包 + sha256 → 产出 Servon 版本索引。
+ *
+ * 用法：
+ *   node build.mjs --service nginx --version 1.31.11 --os macos --arch aarch64
+ *   node build.mjs --service redis --version 8.12.2 --os linux --arch x86_64 --out dist
+ *   node build.mjs --service nginx --version 1.31.11 --os macos --arch aarch64 --dry-run
+ *
+ * 产物：
+ *   <out>/<service>-<version>-<os>-<arch>.tar.gz   （Windows 为 .zip）
+ *   <out>/index.json                               （Servon「自定义版本源」可直接消费）
+ */
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { parse as parseToml } from 'smol-toml';
+import { ROOT, parseArgs, resolveManifestDir } from './common.mjs';
+
+const args = parseArgs();
+const MANIFEST_DIR = resolveManifestDir(args);
+
+// ---------------------------------------------------------------- 参数
+
+const service = args.service;
+const version = args.version;
+const os = args.os ?? process.platform; // darwin | linux | win32
+const arch = args.arch ?? process.arch; // arm64 | x64
+const outDir = resolve(args.out ?? join(ROOT, 'packaging/dist'));
+const dryRun = Boolean(args['dry-run']);
+const baseUrl = args['base-url'] ?? 'https://example.invalid/servon-prebuilt';
+
+if (!service || !version) {
+  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux|win32] [--arch arm64|x64] [--out dist] [--base-url https://...] [--dry-run]');
+  process.exit(1);
+}
+
+// 统一用 tar.gz：Servon 的解压器在 Windows 上同样支持，省掉 zip 依赖
+const PLATFORM = {
+  darwin: { os: 'macos', archive: 'tar.gz' },
+  linux: { os: 'linux', archive: 'tar.gz' },
+  win32: { os: 'windows', archive: 'tar.gz' },
+}[os] ?? { os, archive: 'tar.gz' };
+const ARCH = arch === 'arm64' ? 'aarch64' : arch === 'x64' ? 'x86_64' : arch;
+const platformKey = `${PLATFORM.os}-${ARCH}`;
+
+// ---------------------------------------------------------------- 工具
+
+const run = (cmd, cmdArgs, opts = {}) => {
+  if (dryRun) {
+    console.log(`  [dry-run] ${cmd} ${cmdArgs.join(' ')}`);
+    return '';
+  }
+  const result = spawnSync(cmd, cmdArgs, { stdio: 'pipe', encoding: 'utf8', ...opts });
+  if (result.status !== 0) {
+    throw new Error(`${cmd} 失败（${result.status}）：\n${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+  }
+  return result.stdout ?? '';
+};
+
+const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+const expand = (input, vars) => String(input).replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? '');
+
+const walk = (dir, out = []) => {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, out);
+    else out.push(full);
+  }
+  return out;
+};
+
+// ---------------------------------------------------------------- 1. 读清单
+
+const manifestPath = join(MANIFEST_DIR, `${service}.toml`);
+if (!existsSync(manifestPath)) {
+  console.error(`找不到清单：${manifestPath}`);
+  process.exit(1);
+}
+const manifest = parseToml(readFileSync(manifestPath, 'utf8'));
+const platform = manifest.platforms?.[platformKey];
+if (!platform) {
+  console.error(`清单 ${service} 没有平台 ${platformKey} 的产物模板`);
+  process.exit(1);
+}
+if (!manifest.build?.steps?.length) {
+  console.error(`清单 ${service} 没有 build.steps，无需预编译（官方已提供产物）`);
+  process.exit(1);
+}
+const entry = (manifest.versions ?? []).find((item) => item.version === version);
+const vars = { ...(entry?.vars ?? {}), version };
+
+if (platform.skip_build) {
+  console.log(`▸ ${service} ${version} · ${platformKey}：该平台已有官方预编译产物，跳过构建`);
+  process.exit(0);
+}
+
+console.log(`▸ ${service} ${version} · ${platformKey}`);
+console.log(`  源: ${expand(platform.url, { ...vars, source: manifest.sources?.[0]?.base ?? '' })}`);
+
+// ---------------------------------------------------------------- 2. 下载 + 校验
+
+const work = join(outDir, '.work', `${service}-${version}-${platformKey}`);
+const src = join(work, 'src');
+const prefix = join(work, 'prefix');
+mkdirSync(work, { recursive: true });
+
+const sourceUrl = expand(platform.url, { ...vars, source: manifest.sources?.[0]?.base ?? '' });
+const tarball = join(work, basename(new URL(sourceUrl).pathname));
+
+if (!dryRun) {
+  console.log('  下载源码…');
+  run('curl', ['-fSL', '--retry', '3', '-o', tarball, sourceUrl]);
+  const expected = platform.sha256 ? expand(platform.sha256, vars) : entry?.sha256;
+  if (expected) {
+    const actual = sha256File(tarball);
+    if (actual.toLowerCase() !== expected.toLowerCase()) {
+      throw new Error(`源码校验失败：期望 ${expected}，实际 ${actual}`);
+    }
+    console.log('  源码 sha256 校验通过');
+  } else {
+    console.warn('  ⚠ 清单未提供源码校验和（建议补 checksum_url）');
+  }
+
+  console.log('  解压…');
+  rmSync(src, { recursive: true, force: true });
+  mkdirSync(src, { recursive: true });
+  // bsdtar（macOS / Linux / Windows 自带）通吃 tar.gz 与 zip
+  run('tar', ['-xf', tarball, '-C', src]);
+  // 多数源码包会多一层目录
+  const inner = readdirSync(src);
+  if (inner.length === 1 && statSync(join(src, inner[0])).isDirectory()) {
+    cpSync(join(src, inner[0]), src, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------- 3. 构建（复用清单的 build.steps）
+
+console.log('  构建…');
+const buildVars = { ...vars, src, prefix };
+if (!dryRun) rmSync(prefix, { recursive: true, force: true });
+mkdirSync(prefix, { recursive: true });
+
+for (const step of manifest.build.steps) {
+  const program = expand(step.program, buildVars);
+  const stepArgs = (step.args ?? []).map((item) => expand(item, buildVars));
+  const cwd = step.cwd ? expand(step.cwd, buildVars) : src;
+  console.log(`    · ${step.label ?? program}`);
+  run(program, stepArgs, { cwd, env: { ...process.env, ...(step.env ?? {}) } });
+}
+
+// ---------------------------------------------------------------- 4. 可重定位：打包运行时库 + 改写 rpath
+
+if (!dryRun) {
+  const libDir = join(prefix, 'lib');
+  mkdirSync(libDir, { recursive: true });
+
+  if (os === 'darwin') {
+    console.log('  收集动态库并改写 install_name…');
+    const binaries = walk(prefix).filter((file) => {
+      const out = spawnSync('file', ['-b', file], { encoding: 'utf8' }).stdout ?? '';
+      return out.includes('Mach-O');
+    });
+    const copied = new Set();
+    for (const bin of binaries) {
+      const deps = (spawnSync('otool', ['-L', bin], { encoding: 'utf8' }).stdout ?? '')
+        .split('\n')
+        .slice(1)
+        .map((line) => line.trim().split(' ')[0])
+        .filter((dep) => dep && !dep.startsWith('/usr/lib/') && !dep.startsWith('/System/'));
+      for (const dep of deps) {
+        const name = basename(dep);
+        if (!copied.has(name) && existsSync(dep)) {
+          cpSync(dep, join(libDir, name));
+          copied.add(name);
+        }
+        if (existsSync(dep)) {
+          run('install_name_tool', ['-change', dep, `@rpath/${name}`, bin]);
+        }
+      }
+      const rpaths = (spawnSync('otool', ['-l', bin], { encoding: 'utf8' }).stdout ?? '');
+      if (!rpaths.includes('@loader_path/../lib')) {
+        run('install_name_tool', ['-add_rpath', '@loader_path/../lib', bin]);
+      }
+      // arm64 必须有签名（ad-hoc 即可），否则无法执行
+      run('codesign', ['-f', '-s', '-', bin]);
+    }
+    console.log(`    已打包 ${copied.size} 个动态库`);
+  } else if (os === 'linux') {
+    console.log('  收集动态库并改写 rpath…');
+    const copied = new Set();
+    for (const bin of walk(prefix)) {
+      const out = spawnSync('file', ['-b', bin], { encoding: 'utf8' }).stdout ?? '';
+      if (!out.includes('ELF')) continue;
+      const deps = (spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.includes('=>') && !line.includes('not found'))
+        .map((line) => line.split('=>')[1].trim().split(' ')[0])
+        .filter((dep) => dep.startsWith('/') && !dep.startsWith('/lib/') && !dep.startsWith('/usr/lib/'));
+      for (const dep of deps) {
+        const name = basename(dep);
+        if (!copied.has(name) && existsSync(dep)) {
+          cpSync(dep, join(libDir, name));
+          copied.add(name);
+        }
+      }
+      run('patchelf', ['--set-rpath', '$ORIGIN/../lib', bin]);
+    }
+    console.log(`    已打包 ${copied.size} 个动态库`);
+  }
+}
+
+// ---------------------------------------------------------------- 5. 打包 + sha256
+
+const artifactName = `${service}-${version}-${PLATFORM.os}-${ARCH}.${PLATFORM.archive}`;
+const artifactPath = join(outDir, artifactName);
+mkdirSync(outDir, { recursive: true });
+
+if (!dryRun) {
+  console.log('  打包…');
+  run('tar', ['-czf', artifactPath, '-C', prefix, '.']);
+}
+const sha256 = dryRun ? '<dry-run>' : sha256File(artifactPath);
+console.log(`  产物：${artifactName}  sha256=${sha256}`);
+
+// ---------------------------------------------------------------- 6. 产出索引（Servon「自定义版本源」格式）
+
+const indexPath = join(outDir, 'index.json');
+const index = existsSync(indexPath) ? JSON.parse(readFileSync(indexPath, 'utf8')) : { schema: 1, services: {} };
+index.updated_at = new Date().toISOString();
+const versions = (index.services[service] ??= []);
+let target = versions.find((item) => item.version === version);
+if (!target) {
+  target = { version, status: entry?.status ?? 'stable' };
+  versions.push(target);
+}
+target.artifacts = (target.artifacts ?? []).filter(
+  (item) => !(item.os === PLATFORM.os && item.arch === ARCH),
+);
+target.artifacts.push({
+  os: PLATFORM.os,
+  arch: ARCH,
+  url: `${baseUrl.replace(/\/$/, '')}/${artifactName}`,
+  sha256,
+  skip_build: true,
+  bin: manifest.bin ?? {},
+});
+if (!dryRun) writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);
+
+console.log(`  索引：${indexPath}`);
+console.log('✓ 完成');

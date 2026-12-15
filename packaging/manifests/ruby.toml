@@ -1,0 +1,91 @@
+schema = 1
+id = "ruby"
+name = "Ruby"
+category = "runtime"
+description = "Ruby 运行时（含 gem / bundler），支持多版本并存（扩展槽位，源码构建）"
+homepage = "https://www.ruby-lang.org"
+docs = "https://www.ruby-lang.org/en/documentation/"
+tags = ["ruby", "gem", "runtime"]
+kind = "runtime"
+runtime = "ruby"
+multi_instance = true
+
+[bin]
+ruby = "bin/ruby"
+gem = "bin/gem"
+bundle = "bin/bundle"
+
+[env]
+GEM_HOME = "{data}/gems"
+GEM_PATH = "{data}/gems"
+BUNDLE_PATH = "{data}/bundle"
+PATH = "{install}/bin:{data}/gems/bin:$PATH"
+
+[[sources]]
+id = "global"
+name = "Ruby 官方缓存"
+base = "https://cache.ruby-lang.org/pub/ruby"
+region = "global"
+
+[platforms."macos-aarch64"]
+url = "{source}/{series}/ruby-{version}.tar.gz"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/{series}/ruby-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/{series}/ruby-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/{series}/ruby-{version}.tar.gz"
+strip_components = 1
+
+[[versions]]
+version = "4.0.10"
+status = "latest"
+vars = { series = "4.0" }
+
+[[versions]]
+version = "3.4.13"
+status = "stable"
+vars = { series = "3.4" }
+
+[build]
+requires = ["cc", "make"]
+# rubygems / bundler 需要 zlib 与 OpenSSL；psych 需要 libyaml（缺失时构建前即报错）
+requires_libs = ["zlib.h", "openssl/opensslv.h", "yaml.h"]
+notes = "源码构建需要 OpenSSL、libyaml、zlib 等开发库"
+
+[[build.steps]]
+label = "配置"
+program = "./configure"
+args = ["--prefix={prefix}", "--disable-install-doc", "--enable-shared"]
+cwd = "{src}"
+timeout_secs = 900
+
+[[build.steps]]
+label = "编译"
+program = "make"
+args = ["-j4"]
+cwd = "{src}"
+timeout_secs = 3600
+
+[[build.steps]]
+label = "安装"
+program = "make"
+args = ["install"]
+cwd = "{src}"
+timeout_secs = 900
+
+# index.txt 为 TSV：name / url / sha1 / sha256 / sha512
+[latest]
+eol_api = "ruby"
+vars_template = { series = "{major}.{minor}" }
+github_pattern = '(?m)^v(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "ruby/ruby"
+kind = "listing"
+url = "https://cache.ruby-lang.org/pub/ruby/index.txt"
+pattern = 'ruby/(?P<series>\d+\.\d+)/ruby-(?P<version>\d+\.\d+\.\d+)\.tar\.gz\t\S+\t(?P<sha256>[0-9a-f]{64})'

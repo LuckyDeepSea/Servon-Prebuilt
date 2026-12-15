@@ -1,0 +1,249 @@
+schema = 1
+id = "mysql"
+name = "MySQL"
+category = "database"
+description = "最常用的开源关系型数据库，支持多版本多实例共存"
+homepage = "https://www.mysql.com"
+docs = "https://dev.mysql.com/doc/"
+tags = ["sql", "rdbms", "database"]
+kind = "service"
+db_engine = "mysql"
+multi_instance = true
+
+[default_ports]
+client = 3306
+
+[bin]
+server = "bin/mysqld"
+client = "bin/mysql"
+dump = "bin/mysqldump"
+restore = "bin/mysql"
+admin = "bin/mysqladmin"
+
+[[sources]]
+id = "global"
+name = "MySQL 官方 CDN（归档）"
+base = "https://cdn.mysql.com"
+region = "global"
+
+# 官方 CDN 的历史版本统一位于 /archives/mysql-<series>/ 下
+[platforms."macos-aarch64"]
+url = "{source}/archives/mysql-{series}/mysql-{version}-macos14-arm64.tar.gz"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/archives/mysql-{series}/mysql-{version}-macos14-x86_64.tar.gz"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/archives/mysql-{series}/mysql-{version}-linux-glibc2.28-x86_64.tar.xz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/archives/mysql-{series}/mysql-{version}-linux-glibc2.28-aarch64.tar.xz"
+strip_components = 1
+
+[platforms."windows-x86_64"]
+url = "{source}/archives/mysql-{series}/mysql-{version}-winx64.zip"
+strip_components = 1
+bin = { server = "bin/mysqld.exe", client = "bin/mysql.exe", dump = "bin/mysqldump.exe", restore = "bin/mysql.exe", admin = "bin/mysqladmin.exe" }
+
+[[versions]]
+version = "8.4.3"
+status = "latest"
+release_date = "2024-10-15"
+vars = { series = "8.4" }
+
+[[versions]]
+version = "8.0.40"
+status = "stable"
+release_date = "2024-10-15"
+vars = { series = "8.0" }
+
+# 5.7 的产物命名与 8.x 不同（glibc2.12 / tar.gz），且没有 macOS 与 aarch64 包，这里显式声明
+[[versions]]
+version = "5.7.44"
+status = "eol"
+release_date = "2023-10-25"
+notes = "5.7 已停止官方支持；官方未提供 macOS 与 aarch64 产物，仅保留 Linux x86_64 / Windows 用于兼容老项目"
+
+[[versions.artifacts]]
+os = "linux"
+arch = "x86_64"
+url = "{source}/archives/mysql-5.7/mysql-5.7.44-linux-glibc2.12-x86_64.tar.gz"
+strip_components = 1
+
+[[versions.artifacts]]
+os = "windows"
+arch = "x86_64"
+url = "{source}/archives/mysql-5.7/mysql-5.7.44-winx64.zip"
+strip_components = 1
+bin = { server = "bin/mysqld.exe", client = "bin/mysql.exe", dump = "bin/mysqldump.exe", restore = "bin/mysql.exe", admin = "bin/mysqladmin.exe" }
+
+[start]
+program = "{bin:server}"
+args = ["--defaults-file={config}"]
+ready_timeout_secs = 90
+grace_secs = 20
+
+[start.health]
+type = "protocol"
+kind = "mysql"
+port = "client"
+
+[[init.steps]]
+label = "初始化数据目录"
+program = "{bin:server}"
+args = ["--initialize-insecure", "--datadir={data}", "--basedir={install}"]
+timeout_secs = 600
+
+[config]
+file = "my.cnf"
+syntax = "ini"
+
+template = '''
+# Servon 托管配置：MySQL {{ version }} · 实例 {{ instance }}
+# 表单字段由 Servon 渲染；手写段落请在「原始文本」模式编辑。
+[mysqld]
+basedir = {{ paths.install }}
+datadir = {{ paths.data }}
+port = {{ ports.client }}
+bind-address = 127.0.0.1
+{% if os != 'windows' %}
+socket = {{ paths.socket }}
+{% endif %}
+pid-file = {{ paths.run }}/mysql-{{ instance }}.pid
+character-set-server = {{ fields.character_set_server }}
+collation-server = {{ fields.collation_server }}
+max_connections = {{ fields.max_connections }}
+innodb_buffer_pool_size = {{ fields.innodb_buffer_pool_size }}
+innodb_flush_log_at_trx_commit = {{ fields.innodb_flush_log_at_trx_commit }}
+slow_query_log = {{ 'ON' if fields.slow_query_log else 'OFF' }}
+long_query_time = {{ fields.long_query_time }}
+default-time-zone = '{{ fields.default_time_zone }}'
+{% if os == 'macos' or os == 'windows' %}
+lower_case_table_names = 2
+{% else %}
+lower_case_table_names = {{ fields.lower_case_table_names }}
+{% endif %}
+skip-name-resolve
+
+[client]
+port = {{ ports.client }}
+{% if os != 'windows' %}
+socket = {{ paths.socket }}
+{% endif %}
+default-character-set = {{ fields.character_set_server }}
+'''
+
+[[config.fields]]
+key = "max_connections"
+label = "最大连接数"
+field_type = "number"
+default = 200
+min = 10
+max = 100000
+unit = "连接"
+description = "同时允许的客户端连接上限"
+
+[[config.fields]]
+key = "innodb_buffer_pool_size"
+label = "InnoDB 缓冲池"
+field_type = "string"
+default = "128M"
+unit = "字节"
+description = "建议设置为物理内存的 50%-70%"
+
+[[config.fields]]
+key = "character_set_server"
+label = "服务端字符集"
+field_type = "select"
+default = "utf8mb4"
+options = [
+  { value = "utf8mb4", label = "utf8mb4（推荐）" },
+  { value = "utf8mb3", label = "utf8mb3" },
+  { value = "latin1", label = "latin1" },
+]
+
+[[config.fields]]
+key = "collation_server"
+label = "服务端排序规则"
+field_type = "select"
+default = "utf8mb4_general_ci"
+options = [
+  { value = "utf8mb4_general_ci", label = "utf8mb4_general_ci" },
+  { value = "utf8mb4_unicode_ci", label = "utf8mb4_unicode_ci" },
+  { value = "utf8mb4_bin", label = "utf8mb4_bin" },
+]
+
+[[config.fields]]
+key = "innodb_flush_log_at_trx_commit"
+label = "事务日志刷盘策略"
+field_type = "select"
+default = "1"
+options = [
+  { value = "0", label = "0 · 最快（可能丢 1 秒数据）" },
+  { value = "1", label = "1 · 最安全（默认）" },
+  { value = "2", label = "2 · 折中" },
+]
+
+[[config.fields]]
+key = "slow_query_log"
+label = "慢查询日志"
+field_type = "boolean"
+default = false
+
+[[config.fields]]
+key = "long_query_time"
+label = "慢查询阈值"
+field_type = "number"
+default = 2
+min = 0
+max = 3600
+unit = "秒"
+
+[[config.fields]]
+key = "default_time_zone"
+label = "默认时区"
+field_type = "select"
+default = "+08:00"
+options = [
+  { value = "+08:00", label = "UTC+08:00（北京）" },
+  { value = "+00:00", label = "UTC" },
+  { value = "SYSTEM", label = "跟随系统" },
+]
+
+[[config.fields]]
+key = "lower_case_table_names"
+label = "表名大小写"
+field_type = "select"
+default = "0"
+restart = "restart"
+description = "macOS / Windows 固定为 2（大小写不敏感文件系统）；Linux 可选 0/1，修改后需要重新初始化数据目录"
+options = [
+  { value = "0", label = "0 · 区分大小写" },
+  { value = "1", label = "1 · 不区分（存储为小写）" },
+  { value = "2", label = "2 · 不区分（保留原样）" },
+]
+
+[db]
+engine = "mysql"
+superuser = "root"
+client = "client"
+dump = "dump"
+restore = "restore"
+connection_template = "mysql://{user}:{password}@{host}:{port}"
+default_databases = ["mysql", "information_schema", "performance_schema", "sys"]
+
+[[db.clients]]
+id = "cli"
+name = "MySQL 命令行客户端"
+kind = "cli"
+target = "{bin:client}"
+args = ["-h", "{host}", "-P", "{port}", "-u", "{user}", "-p{password}"]
+
+[[db.clients]]
+id = "url"
+name = "连接串（可粘贴到 DataGrip / TablePlus / Navicat）"
+kind = "url"
+target = "mysql://{user}:{password}@{host}:{port}"

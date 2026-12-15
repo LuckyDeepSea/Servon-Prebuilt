@@ -1,0 +1,180 @@
+schema = 1
+id = "mariadb"
+name = "MariaDB"
+category = "database"
+description = "MySQL 的社区分支，兼容 MySQL 协议与生态（官方未提供 macOS 预编译包）"
+homepage = "https://mariadb.org"
+docs = "https://mariadb.com/kb/en/"
+tags = ["sql", "rdbms", "database", "mysql-compatible"]
+kind = "service"
+db_engine = "mariadb"
+multi_instance = true
+
+[default_ports]
+client = 3306
+
+[bin]
+server = "bin/mariadbd"
+client = "bin/mariadb"
+dump = "bin/mariadb-dump"
+restore = "bin/mariadb"
+admin = "bin/mariadb-admin"
+
+[[sources]]
+id = "global"
+name = "MariaDB 官方归档"
+base = "https://archive.mariadb.org"
+region = "global"
+
+[platforms."linux-x86_64"]
+url = "{source}/mariadb-{version}/bintar-linux-systemd-x86_64/mariadb-{version}-linux-systemd-x86_64.tar.gz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/mariadb-{version}/bintar-linux-systemd-aarch64/mariadb-{version}-linux-systemd-aarch64.tar.gz"
+strip_components = 1
+
+[platforms."windows-x86_64"]
+url = "{source}/mariadb-{version}/winx64-packages/mariadb-{version}-winx64.zip"
+strip_components = 1
+bin = { server = "bin/mariadbd.exe", client = "bin/mariadb.exe", dump = "bin/mariadb-dump.exe", restore = "bin/mariadb.exe", admin = "bin/mariadb-admin.exe" }
+
+[[versions]]
+version = "13.2.1"
+status = "latest"
+notes = "官方归档仅提供 Linux bintar 与 Windows 包；macOS 需自行编译或使用容器"
+
+[[versions]]
+version = "13.1.2"
+status = "stable"
+notes = "官方归档仅提供 Linux bintar 与 Windows 包；macOS 需自行编译或使用容器"
+
+[start]
+program = "{bin:server}"
+args = ["--defaults-file={config}"]
+ready_timeout_secs = 90
+grace_secs = 20
+
+[start.health]
+type = "protocol"
+kind = "mysql"
+port = "client"
+
+[[init.steps]]
+label = "初始化数据目录"
+program = "{bin:server}"
+args = ["--initialize-insecure", "--datadir={data}", "--basedir={install}"]
+timeout_secs = 600
+
+[config]
+file = "my.cnf"
+syntax = "ini"
+
+template = '''
+# Servon 托管配置：MariaDB {{ version }} · 实例 {{ instance }}
+[mysqld]
+basedir = {{ paths.install }}
+datadir = {{ paths.data }}
+port = {{ ports.client }}
+bind-address = 127.0.0.1
+{% if os != 'windows' %}
+socket = {{ paths.socket }}
+{% endif %}
+pid-file = {{ paths.run }}/mariadb-{{ instance }}.pid
+character-set-server = {{ fields.character_set_server }}
+collation-server = {{ fields.collation_server }}
+max_connections = {{ fields.max_connections }}
+innodb_buffer_pool_size = {{ fields.innodb_buffer_pool_size }}
+slow_query_log = {{ 'ON' if fields.slow_query_log else 'OFF' }}
+long_query_time = {{ fields.long_query_time }}
+skip-name-resolve
+
+[client]
+port = {{ ports.client }}
+{% if os != 'windows' %}
+socket = {{ paths.socket }}
+{% endif %}
+default-character-set = {{ fields.character_set_server }}
+'''
+
+[[config.fields]]
+key = "max_connections"
+label = "最大连接数"
+field_type = "number"
+default = 200
+min = 10
+max = 100000
+unit = "连接"
+
+[[config.fields]]
+key = "innodb_buffer_pool_size"
+label = "InnoDB 缓冲池"
+field_type = "string"
+default = "128M"
+
+[[config.fields]]
+key = "character_set_server"
+label = "服务端字符集"
+field_type = "select"
+default = "utf8mb4"
+options = [
+  { value = "utf8mb4", label = "utf8mb4（推荐）" },
+  { value = "utf8mb3", label = "utf8mb3" },
+]
+
+[[config.fields]]
+key = "collation_server"
+label = "服务端排序规则"
+field_type = "select"
+default = "utf8mb4_general_ci"
+options = [
+  { value = "utf8mb4_general_ci", label = "utf8mb4_general_ci" },
+  { value = "utf8mb4_unicode_ci", label = "utf8mb4_unicode_ci" },
+  { value = "utf8mb4_bin", label = "utf8mb4_bin" },
+]
+
+[[config.fields]]
+key = "slow_query_log"
+label = "慢查询日志"
+field_type = "boolean"
+default = false
+
+[[config.fields]]
+key = "long_query_time"
+label = "慢查询阈值"
+field_type = "number"
+default = 2
+min = 0
+max = 3600
+unit = "秒"
+
+[db]
+engine = "mariadb"
+superuser = "root"
+client = "client"
+dump = "dump"
+restore = "restore"
+connection_template = "mysql://{user}:{password}@{host}:{port}"
+default_databases = ["mysql", "information_schema", "performance_schema", "sys"]
+
+[[db.clients]]
+id = "cli"
+name = "MariaDB 命令行客户端"
+kind = "cli"
+target = "{bin:client}"
+args = ["-h", "{host}", "-P", "{port}", "-u", "{user}", "-p{password}"]
+
+[[db.clients]]
+id = "url"
+name = "连接串（可粘贴到 DataGrip / TablePlus / Navicat）"
+kind = "url"
+target = "mysql://{user}:{password}@{host}:{port}"
+
+[latest]
+eol_api = "mariadb"
+github_pattern = '(?m)^mariadb-(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "MariaDB/server"
+kind = "listing"
+url = "https://archive.mariadb.org/"
+pattern = 'mariadb-(?P<version>\d+\.\d+\.\d+)/'
+verify_url = "{source}/mariadb-{version}/bintar-linux-systemd-x86_64/mariadb-{version}-linux-systemd-x86_64.tar.gz"

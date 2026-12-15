@@ -1,0 +1,122 @@
+schema = 1
+id = "etcd"
+name = "etcd"
+category = "database"
+description = "分布式键值存储，常用于服务注册与配置中心"
+homepage = "https://etcd.io"
+docs = "https://etcd.io/docs/"
+tags = ["kv", "raft", "config"]
+kind = "service"
+db_engine = "etcd"
+multi_instance = true
+
+[default_ports]
+client = 2379
+peer = 2380
+
+[bin]
+server = "etcd"
+client = "etcdctl"
+
+[[sources]]
+id = "global"
+name = "GitHub Releases"
+base = "https://github.com/etcd-io/etcd/releases/download"
+region = "global"
+
+[platforms."macos-aarch64"]
+url = "{source}/v{version}/etcd-v{version}-darwin-arm64.zip"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/v{version}/etcd-v{version}-darwin-amd64.zip"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/v{version}/etcd-v{version}-linux-amd64.tar.gz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/v{version}/etcd-v{version}-linux-arm64.tar.gz"
+strip_components = 1
+
+[platforms."windows-x86_64"]
+url = "{source}/v{version}/etcd-v{version}-windows-amd64.zip"
+strip_components = 1
+bin = { server = "etcd.exe", client = "etcdctl.exe" }
+
+[[versions]]
+version = "3.7.4"
+status = "latest"
+
+[[versions]]
+version = "3.6.17"
+status = "stable"
+
+[start]
+program = "{bin:server}"
+args = [
+  "--name", "servon-{instance}",
+  "--data-dir", "{data}",
+  "--listen-client-urls", "http://127.0.0.1:{port:client}",
+  "--advertise-client-urls", "http://127.0.0.1:{port:client}",
+  "--listen-peer-urls", "http://127.0.0.1:{port:peer}",
+  "--initial-advertise-peer-urls", "http://127.0.0.1:{port:peer}",
+  "--initial-cluster", "servon-{instance}=http://127.0.0.1:{port:peer}",
+  "--log-level", "{field:log_level}",
+]
+ready_timeout_secs = 30
+grace_secs = 10
+
+[start.env]
+ETCD_UNSUPPORTED_ARCH = "arm64"
+
+[start.health]
+type = "http"
+url = "http://127.0.0.1:{port:client}/health"
+expect_status = 200
+
+[init]
+requires_empty_data = false
+
+[config]
+file = ""
+syntax = "raw"
+
+[[config.fields]]
+key = "log_level"
+label = "日志级别"
+field_type = "select"
+default = "info"
+options = [
+  { value = "debug", label = "debug" },
+  { value = "info", label = "info" },
+  { value = "warn", label = "warn" },
+  { value = "error", label = "error" },
+]
+
+[db]
+engine = "etcd"
+superuser = "root"
+client = "client"
+connection_template = "http://{host}:{port}"
+default_databases = []
+
+[[db.clients]]
+id = "cli"
+name = "etcdctl（列出全部键）"
+kind = "cli"
+target = "{bin:client}"
+args = ["--endpoints=http://{host}:{port}", "get", "--prefix", ""]
+
+[[db.clients]]
+id = "url"
+name = "客户端端点"
+kind = "url"
+target = "http://{host}:{port}"
+
+[latest]
+eol_api = "etcd"
+kind = "github"
+repo = "etcd-io/etcd"
+strip_prefix = "v"

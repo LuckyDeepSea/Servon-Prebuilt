@@ -1,0 +1,232 @@
+schema = 1
+id = "nginx"
+name = "Nginx"
+category = "web"
+description = "高性能 Web 服务器与反向代理，支持多站点虚拟主机"
+homepage = "https://nginx.org"
+docs = "https://nginx.org/en/docs/"
+tags = ["web", "reverse-proxy", "http2", "http3"]
+kind = "service"
+web_server = "nginx"
+multi_instance = true
+
+[default_ports]
+http = 8080
+https = 8443
+
+[bin]
+server = "sbin/nginx"
+
+[[sources]]
+id = "global"
+name = "Nginx 官方下载"
+base = "https://nginx.org/download"
+region = "global"
+
+[[sources]]
+id = "cn"
+name = "华为云镜像"
+base = "https://mirrors.huaweicloud.com/nginx"
+region = "cn"
+
+# macOS：官方只提供源码包，Servon 在本地构建（需要 C 编译器、make、PCRE2、OpenSSL、zlib）。
+[platforms."macos-aarch64"]
+url = "{source}/nginx-{version}.tar.gz"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/nginx-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/nginx-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/nginx-{version}.tar.gz"
+strip_components = 1
+
+# Windows 官方提供预编译 zip，无需本地编译（未在 Windows 上实测）
+[platforms."windows-x86_64"]
+url = "{source}/nginx-{version}.zip"
+strip_components = 1
+bin = { server = "nginx.exe" }
+skip_build = true
+[[versions]]
+version = "1.31.11"
+status = "latest"
+notes = "mainline 主线版本"
+
+[[versions]]
+version = "1.30.9"
+status = "stable"
+notes = "stable 稳定版本"
+
+[build]
+requires = ["cc", "make", "pcre2-config"]
+# SSL/HTTP2/HTTP3 需要 OpenSSL；gzip 需要 zlib；rewrite 需要 PCRE2（缺失时构建前即报错）
+requires_libs = ["openssl/opensslv.h", "zlib.h", "pcre2.h"]
+notes = "HTTP/3 需要 OpenSSL 3.x（--with-http_v3_module）；缺少依赖时 configure 会给出明确报错"
+
+[[build.steps]]
+label = "配置"
+program = "./configure"
+args = [
+  "--prefix={prefix}",
+  "?if:openssl_prefix:--with-openssl={openssl_prefix}",
+  "--with-http_ssl_module",
+  "--with-http_v2_module",
+  "--with-http_v3_module",
+  "--with-http_gzip_static_module",
+  "--with-http_realip_module",
+  "--with-threads",
+]
+cwd = "{src}"
+timeout_secs = 900
+
+[[build.steps]]
+label = "编译"
+program = "make"
+args = ["-j4"]
+cwd = "{src}"
+timeout_secs = 1800
+
+[[build.steps]]
+label = "安装"
+program = "make"
+args = ["install"]
+cwd = "{src}"
+timeout_secs = 600
+
+[start]
+program = "{bin:server}"
+args = ["-c", "{config}", "-g", "daemon off;"]
+ready_timeout_secs = 30
+grace_secs = 10
+
+[start.health]
+type = "http"
+url = "http://127.0.0.1:{port:http}/"
+expect_status = 0
+
+[init]
+requires_empty_data = false
+writes_marker = false
+
+[config]
+file = "nginx.conf"
+syntax = "nginx"
+validate = ["{bin:server}", "-t", "-c", "{config}"]
+
+template = '''
+# Servon 托管配置：Nginx {{ version }} · 实例 {{ instance }}
+worker_processes {{ fields.worker_processes }};
+pid {{ paths.run }}/nginx-{{ instance }}.pid;
+error_log {{ paths.logs }}/error.log {{ fields.error_log_level }};
+
+events {
+    worker_connections {{ fields.worker_connections }};
+}
+
+http {
+    include {{ paths.install }}/conf/mime.types;
+    default_type application/octet-stream;
+
+    access_log {{ paths.logs }}/access.log;
+    sendfile on;
+    tcp_nopush on;
+    keepalive_timeout {{ fields.keepalive_timeout }};
+    client_max_body_size {{ fields.client_max_body_size }};
+    server_tokens {{ 'on' if fields.server_tokens else 'off' }};
+
+    gzip {{ 'on' if fields.gzip else 'off' }};
+    gzip_min_length 1024;
+    gzip_comp_level {{ fields.gzip_comp_level }};
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
+
+    client_body_temp_path {{ paths.tmp }}/nginx-{{ instance }}/client_body;
+    proxy_temp_path {{ paths.tmp }}/nginx-{{ instance }}/proxy;
+    fastcgi_temp_path {{ paths.tmp }}/nginx-{{ instance }}/fastcgi;
+    uwsgi_temp_path {{ paths.tmp }}/nginx-{{ instance }}/uwsgi;
+    scgi_temp_path {{ paths.tmp }}/nginx-{{ instance }}/scgi;
+
+    include {{ paths.etc }}/sites-enabled/*.conf;
+}
+'''
+
+[[config.fields]]
+key = "worker_processes"
+label = "工作进程数"
+field_type = "string"
+default = "auto"
+restart = "restart"
+description = "auto 表示与 CPU 核数一致"
+
+[[config.fields]]
+key = "worker_connections"
+label = "单进程连接数"
+field_type = "number"
+default = 1024
+min = 128
+max = 65535
+restart = "restart"
+
+[[config.fields]]
+key = "keepalive_timeout"
+label = "长连接超时"
+field_type = "number"
+default = 65
+min = 0
+max = 3600
+unit = "秒"
+
+[[config.fields]]
+key = "client_max_body_size"
+label = "最大请求体"
+field_type = "string"
+default = "64m"
+
+[[config.fields]]
+key = "server_tokens"
+label = "显示版本号"
+field_type = "boolean"
+default = false
+
+[[config.fields]]
+key = "gzip"
+label = "Gzip 压缩"
+field_type = "boolean"
+default = true
+restart = "reload"
+
+[[config.fields]]
+key = "gzip_comp_level"
+label = "Gzip 压缩级别"
+field_type = "number"
+default = 5
+min = 1
+max = 9
+restart = "reload"
+
+[[config.fields]]
+key = "error_log_level"
+label = "错误日志级别"
+field_type = "select"
+default = "warn"
+restart = "reload"
+options = [
+  { value = "debug", label = "debug" },
+  { value = "info", label = "info" },
+  { value = "notice", label = "notice" },
+  { value = "warn", label = "warn（默认）" },
+  { value = "error", label = "error" },
+]
+
+# 自动发现上游最新版（只写入索引，不自动安装）
+[latest]
+eol_api = "nginx"
+github_pattern = '(?m)^release-(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "nginx/nginx"
+kind = "listing"
+url = "https://nginx.org/download/"
+pattern = 'nginx-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'

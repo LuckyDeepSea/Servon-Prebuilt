@@ -1,0 +1,602 @@
+schema = 1
+id = "php"
+name = "PHP"
+category = "runtime"
+description = "PHP 运行时与 PHP-FPM 进程管理器，支持多版本并存与站点级绑定"
+homepage = "https://www.php.net"
+docs = "https://www.php.net/docs.php"
+tags = ["php", "php-fpm", "runtime"]
+kind = "service"
+runtime = "php"
+multi_instance = true
+
+[default_ports]
+fpm = 9000
+
+[bin]
+fpm = "sbin/php-fpm"
+cli = "bin/php"
+
+[env]
+PHP_HOME = "{install}"
+PATH = "{install}/bin:$PATH"
+
+[[sources]]
+id = "global"
+name = "PHP 官方下载"
+base = "https://www.php.net/distributions"
+region = "global"
+
+[[sources]]
+id = "cn"
+name = "华为云镜像"
+base = "https://mirrors.huaweicloud.com/php"
+region = "cn"
+
+# macOS / Linux 官方仅提供源码包，需要本地编译；Windows 使用官方预编译包。
+[platforms."macos-aarch64"]
+url = "{source}/php-{version}.tar.gz"
+sha256 = "{version_sha}"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/php-{version}.tar.gz"
+sha256 = "{version_sha}"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/php-{version}.tar.gz"
+sha256 = "{version_sha}"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/php-{version}.tar.gz"
+sha256 = "{version_sha}"
+strip_components = 1
+
+[platforms."windows-x86_64"]
+url = "https://downloads.php.net/~windows/releases/php-{version}-Win32-vs{vs}-x64.zip"
+strip_components = 0
+bin = { fpm = "php-cgi.exe", cli = "php.exe" }
+skip_build = true
+[[versions]]
+version = "8.6.0"
+vars = { vs = "18" }
+status = "latest"
+sha256 = "62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1"
+
+[[versions]]
+version = "8.5.13"
+vars = { vs = "17" }
+status = "stable"
+sha256 = "3aeb20a7e667e197929747f76047409196f91f0172357439319cba344df8b3e1"
+
+[[versions]]
+version = "8.4.28"
+vars = { vs = "17" }
+status = "stable"
+sha256 = "deffc88c60fcfb99f683a9f6689e9c91cf41b7cba50bd5f01a232a98c27f2cd4"
+
+[build]
+requires = ["cc", "make", "pkg-config", "libxml2-config"]
+# 按 configure 启用的模块逐项探测开发库（缺失时构建前即报错并列出缺什么）
+requires_libs = [
+  "libxml/parser.h",
+  "openssl/opensslv.h",
+  "curl/curl.h",
+  "zlib.h",
+  "zip.h",
+  "unicode/uversion.h",
+  "oniguruma.h",
+  "libpq-fe.h",
+  "png.h",
+]
+notes = "源码构建需要 libxml2、OpenSSL、curl、zlib、libzip、ICU 等开发库；缺少时 configure 会给出明确报错"
+
+[[build.steps]]
+label = "配置"
+program = "./configure"
+args = [
+  "--prefix={prefix}",
+  "--enable-fpm",
+  "--with-openssl",
+  "--with-curl",
+  "--with-zlib",
+  "--with-mysqli",
+  "--with-pdo-mysql",
+  "--with-pdo-pgsql",
+  "--enable-mbstring",
+  "--enable-sockets",
+  "--enable-exif",
+  "--enable-bcmath",
+  "--with-zip",
+  "--enable-intl",
+  "--enable-gd",
+]
+cwd = "{src}"
+timeout_secs = 900
+
+[[build.steps]]
+label = "编译"
+program = "make"
+args = ["-j4"]
+cwd = "{src}"
+timeout_secs = 3600
+
+[[build.steps]]
+label = "安装"
+program = "make"
+args = ["install"]
+cwd = "{src}"
+timeout_secs = 900
+
+[start]
+program = "{bin:fpm}"
+args = ["?unix:--nodaemonize", "?unix:--fpm-config", "?unix:{config}", "?windows:-b", "?windows:127.0.0.1:{port:fpm}", "-c", "{etc}"]
+ready_timeout_secs = 30
+grace_secs = 10
+
+[start.health]
+type = "tcp"
+port = "fpm"
+
+[init]
+requires_empty_data = false
+writes_marker = false
+
+[config]
+file = "php-fpm.conf"
+syntax = "ini"
+validate = ["?unix:{bin:fpm}", "?unix:-t", "?unix:-y", "?unix:{config}"]
+
+template = '''
+; Servon 托管配置：PHP-FPM {{ version }} · 实例 {{ instance }}
+[global]
+pid = {{ paths.run }}/php-fpm-{{ instance }}.pid
+error_log = {{ paths.logs }}/fpm-error.log
+daemonize = no
+log_level = {{ fields.fpm_log_level }}
+
+[www]
+{% if fields.listen_mode == 'socket' %}
+listen = {{ paths.socket }}
+{% else %}
+listen = 127.0.0.1:{{ ports.fpm }}
+{% endif %}
+listen.allowed_clients = 127.0.0.1
+pm = {{ fields.pm }}
+pm.max_children = {{ fields.pm_max_children }}
+pm.start_servers = {{ fields.pm_start_servers }}
+pm.min_spare_servers = {{ fields.pm_min_spare_servers }}
+pm.max_spare_servers = {{ fields.pm_max_spare_servers }}
+pm.max_requests = {{ fields.pm_max_requests }}
+catch_workers_output = yes
+decorate_workers_output = no
+clear_env = no
+php_admin_value[memory_limit] = {{ fields.memory_limit }}
+php_admin_value[upload_max_filesize] = {{ fields.upload_max_filesize }}
+php_admin_value[post_max_size] = {{ fields.post_max_size }}
+php_admin_value[max_execution_time] = {{ fields.max_execution_time }}
+php_admin_value[display_errors] = {{ 'On' if fields.display_errors else 'Off' }}
+php_admin_value[date.timezone] = {{ fields.timezone }}
+'''
+
+[[config.extra_files]]
+file = "php.ini"
+template = '''
+; Servon 托管配置：PHP {{ version }} · 实例 {{ instance }}
+memory_limit = {{ fields.memory_limit }}
+upload_max_filesize = {{ fields.upload_max_filesize }}
+post_max_size = {{ fields.post_max_size }}
+max_execution_time = {{ fields.max_execution_time }}
+display_errors = {{ 'On' if fields.display_errors else 'Off' }}
+error_reporting = E_ALL
+date.timezone = {{ fields.timezone }}
+expose_php = Off
+opcache.enable = {{ 1 if fields.opcache_enable else 0 }}
+opcache.memory_consumption = {{ fields.opcache_memory_mb }}
+'''
+
+[[config.fields]]
+key = "listen_mode"
+label = "监听方式"
+field_type = "select"
+default = "socket"
+restart = "restart"
+description = "socket 模式性能更好且天然隔离；port 模式便于跨工具调试"
+options = [
+  { value = "socket", label = "Unix Socket（推荐）" },
+  { value = "port", label = "TCP 端口" },
+]
+
+[[config.fields]]
+key = "pm"
+label = "进程管理方式"
+field_type = "select"
+default = "dynamic"
+restart = "restart"
+options = [
+  { value = "dynamic", label = "dynamic（推荐）" },
+  { value = "static", label = "static" },
+  { value = "ondemand", label = "ondemand" },
+]
+
+[[config.fields]]
+key = "pm_max_children"
+label = "最大子进程数"
+field_type = "number"
+default = 8
+min = 1
+max = 1024
+restart = "reload"
+
+[[config.fields]]
+key = "pm_start_servers"
+label = "启动子进程数"
+field_type = "number"
+default = 2
+min = 1
+max = 256
+restart = "reload"
+
+[[config.fields]]
+key = "pm_min_spare_servers"
+label = "最小空闲进程"
+field_type = "number"
+default = 1
+min = 1
+max = 256
+restart = "reload"
+
+[[config.fields]]
+key = "pm_max_spare_servers"
+label = "最大空闲进程"
+field_type = "number"
+default = 3
+min = 1
+max = 512
+restart = "reload"
+
+[[config.fields]]
+key = "pm_max_requests"
+label = "单进程最大请求"
+field_type = "number"
+default = 500
+min = 0
+max = 100000
+restart = "reload"
+
+[[config.fields]]
+key = "memory_limit"
+label = "memory_limit"
+field_type = "string"
+default = "256M"
+
+[[config.fields]]
+key = "upload_max_filesize"
+label = "upload_max_filesize"
+field_type = "string"
+default = "64M"
+
+[[config.fields]]
+key = "post_max_size"
+label = "post_max_size"
+field_type = "string"
+default = "64M"
+
+[[config.fields]]
+key = "max_execution_time"
+label = "max_execution_time"
+field_type = "number"
+default = 60
+min = 0
+max = 3600
+unit = "秒"
+
+[[config.fields]]
+key = "display_errors"
+label = "display_errors"
+field_type = "boolean"
+default = true
+
+[[config.fields]]
+key = "timezone"
+label = "date.timezone"
+field_type = "select"
+default = "Asia/Shanghai"
+options = [
+  { value = "Asia/Shanghai", label = "Asia/Shanghai" },
+  { value = "UTC", label = "UTC" },
+]
+
+[[config.fields]]
+key = "opcache_enable"
+label = "OPcache"
+field_type = "boolean"
+default = true
+
+[[config.fields]]
+key = "opcache_memory_mb"
+label = "OPcache 内存"
+field_type = "number"
+default = 128
+min = 8
+max = 2048
+unit = "MB"
+
+[[config.fields]]
+key = "fpm_log_level"
+label = "FPM 日志级别"
+field_type = "select"
+default = "notice"
+restart = "reload"
+options = [
+  { value = "debug", label = "debug" },
+  { value = "info", label = "info" },
+  { value = "notice", label = "notice（默认）" },
+  { value = "warning", label = "warning" },
+  { value = "error", label = "error" },
+]
+
+# PHP 官方 releases JSON：分支 -> source[].filename / sha256
+[latest]
+eol_api = "php"
+github_pattern = '(?m)^php-(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "php/php-src"
+github_mode = "merge"
+kind = "json"
+url = "https://www.php.net/releases/index.php?json"
+json_field = "source.0.filename"
+pattern = 'php-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'
+json_sha256 = "source.0.sha256"
+
+# ---------------------------------------------------------------- 扩展
+# kind = "bundled"：随本次构建一起编译进 PHP（configure 已启用），始终可用
+# kind = "pecl"   ：在应用内用本次安装自带的 pecl 编译安装，并写入受管配置块
+
+[[extensions]]
+id = "openssl"
+name = "OpenSSL"
+kind = "bundled"
+
+[[extensions]]
+id = "curl"
+name = "cURL"
+kind = "bundled"
+
+[[extensions]]
+id = "zlib"
+name = "Zlib"
+kind = "bundled"
+
+[[extensions]]
+id = "mysqli"
+name = "MySQLi"
+kind = "bundled"
+
+[[extensions]]
+id = "pdo_mysql"
+name = "PDO MySQL"
+kind = "bundled"
+
+[[extensions]]
+id = "pdo_pgsql"
+name = "PDO PostgreSQL"
+kind = "bundled"
+
+[[extensions]]
+id = "mbstring"
+name = "mbstring"
+kind = "bundled"
+
+[[extensions]]
+id = "sockets"
+name = "Sockets"
+kind = "bundled"
+
+[[extensions]]
+id = "exif"
+name = "EXIF"
+kind = "bundled"
+
+[[extensions]]
+id = "bcmath"
+name = "BCMath"
+kind = "bundled"
+
+[[extensions]]
+id = "zip"
+name = "Zip"
+kind = "bundled"
+
+[[extensions]]
+id = "intl"
+name = "intl"
+kind = "bundled"
+
+[[extensions]]
+id = "gd"
+name = "GD"
+kind = "bundled"
+
+[[extensions]]
+id = "opcache"
+name = "OPcache"
+kind = "bundled"
+
+[[extensions]]
+id = "sodium"
+name = "Sodium"
+kind = "bundled"
+
+[[extensions]]
+id = "fileinfo"
+name = "Fileinfo"
+kind = "bundled"
+
+[[extensions]]
+id = "phar"
+name = "Phar"
+kind = "bundled"
+
+[[extensions]]
+id = "redis"
+name = "Redis"
+kind = "pecl"
+package = "redis"
+ini = "extension=redis.so"
+
+[[extensions]]
+id = "mongodb"
+name = "MongoDB"
+kind = "pecl"
+package = "mongodb"
+ini = "extension=mongodb.so"
+
+[[extensions]]
+id = "imagick"
+name = "ImageMagick"
+kind = "pecl"
+package = "imagick"
+ini = "extension=imagick.so"
+notes = "需要系统已安装 ImageMagick 开发库（macOS: brew install imagemagick）"
+
+[[extensions]]
+id = "xdebug"
+name = "Xdebug"
+kind = "pecl"
+package = "xdebug"
+ini = "zend_extension=xdebug.so"
+
+[[extensions]]
+id = "swoole"
+name = "Swoole"
+kind = "pecl"
+package = "swoole"
+ini = "extension=swoole.so"
+notes = "编译耗时较长"
+
+[[extensions]]
+id = "memcached"
+name = "Memcached"
+kind = "pecl"
+package = "memcached"
+ini = "extension=memcached.so"
+notes = "需要 libmemcached 与 zlib 开发库"
+
+[[extensions]]
+id = "apcu"
+name = "APCu"
+kind = "pecl"
+package = "apcu"
+ini = "extension=apcu.so"
+
+[[extensions]]
+id = "igbinary"
+name = "igbinary"
+kind = "pecl"
+package = "igbinary"
+ini = "extension=igbinary.so"
+
+[[extensions]]
+id = "msgpack"
+name = "MessagePack"
+kind = "pecl"
+package = "msgpack"
+ini = "extension=msgpack.so"
+
+[[extensions]]
+id = "mcrypt"
+name = "Mcrypt"
+kind = "pecl"
+package = "mcrypt"
+ini = "extension=mcrypt.so"
+notes = "需要 libmcrypt 开发库"
+
+[[extensions]]
+id = "ssh2"
+name = "SSH2"
+kind = "pecl"
+package = "ssh2"
+ini = "extension=ssh2.so"
+notes = "需要 libssh2 开发库"
+
+[[extensions]]
+id = "yaml"
+name = "YAML"
+kind = "pecl"
+package = "yaml"
+ini = "extension=yaml.so"
+notes = "需要 libyaml 开发库"
+
+[[extensions]]
+id = "protobuf"
+name = "Protobuf"
+kind = "pecl"
+package = "protobuf"
+ini = "extension=protobuf.so"
+
+[[extensions]]
+id = "grpc"
+name = "gRPC"
+kind = "pecl"
+package = "grpc"
+ini = "extension=grpc.so"
+notes = "编译非常耗时（可能十几分钟），需要较多内存"
+
+[[extensions]]
+id = "psr"
+name = "PSR"
+kind = "pecl"
+package = "psr"
+ini = "extension=psr.so"
+
+[[extensions]]
+id = "rdkafka"
+name = "RdKafka"
+kind = "pecl"
+package = "rdkafka"
+ini = "extension=rdkafka.so"
+notes = "需要 librdkafka 开发库"
+
+[[extensions]]
+id = "amqp"
+name = "AMQP"
+kind = "pecl"
+package = "amqp"
+ini = "extension=amqp.so"
+notes = "需要 librabbitmq 开发库"
+
+[[extensions]]
+id = "pcov"
+name = "PCOV"
+kind = "pecl"
+package = "pcov"
+ini = "extension=pcov.so"
+
+[[extensions]]
+id = "ds"
+name = "Data Structures"
+kind = "pecl"
+package = "ds"
+ini = "extension=ds.so"
+
+[[extensions]]
+id = "vips"
+name = "Vips"
+kind = "pecl"
+package = "vips"
+ini = "extension=vips.so"
+notes = "需要 libvips 开发库"
+
+# ---------------------------------------------------------------- 配套工具
+[[tools]]
+id = "composer"
+name = "Composer"
+kind = "phar"
+url = "https://getcomposer.org/download/{version}/composer.phar"
+sha256_url = "https://getcomposer.org/download/{version}/composer.phar.sha256sum"
+runner = "cli"
+file = "composer.phar"
+default_version = "latest"
+notes = "安装依赖包需要本机有 git 与 unzip（macOS 自带 unzip）"

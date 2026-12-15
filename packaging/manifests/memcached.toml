@@ -1,0 +1,117 @@
+schema = 1
+id = "memcached"
+name = "Memcached"
+category = "cache"
+description = "高性能分布式内存对象缓存系统"
+homepage = "https://memcached.org"
+tags = ["cache", "kv"]
+kind = "service"
+multi_instance = true
+
+[default_ports]
+client = 11211
+
+[bin]
+server = "bin/memcached"
+
+[[sources]]
+id = "global"
+name = "Memcached 官方下载"
+base = "https://memcached.org/files"
+region = "global"
+
+[platforms."macos-aarch64"]
+url = "{source}/memcached-{version}.tar.gz"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/memcached-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/memcached-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/memcached-{version}.tar.gz"
+strip_components = 1
+
+[[versions]]
+version = "1.6.32"
+status = "latest"
+release_date = "2024-11-11"
+
+[[versions]]
+version = "1.6.29"
+status = "stable"
+release_date = "2024-08-27"
+
+[build]
+requires = ["cc", "make"]
+# memcached 依赖 libevent
+requires_libs = ["event2/event.h"]
+notes = "官方仅提供源码包，Servon 会在本地编译；Windows 使用社区预编译包"
+
+[[build.steps]]
+label = "配置"
+program = "./configure"
+args = ["--prefix={prefix}"]
+cwd = "{src}"
+timeout_secs = 600
+
+[[build.steps]]
+label = "编译"
+program = "make"
+args = ["-j4"]
+cwd = "{src}"
+timeout_secs = 1800
+
+[[build.steps]]
+label = "安装"
+program = "make"
+args = ["install"]
+cwd = "{src}"
+timeout_secs = 600
+
+[start]
+program = "{bin:server}"
+args = ["-p", "{port:client}", "-l", "127.0.0.1", "-U", "0", "-m", "{field:max_memory_mb}", "-c", "{field:max_connections}", "-v"]
+ready_timeout_secs = 20
+grace_secs = 5
+
+[start.health]
+type = "protocol"
+kind = "memcached"
+port = "client"
+
+[init]
+requires_empty_data = false
+writes_marker = false
+
+# Memcached 没有配置文件，参数通过启动命令注入；表单字段仍可在 UI 中调整。
+[config]
+file = ""
+syntax = "raw"
+
+[[config.fields]]
+key = "max_memory_mb"
+label = "最大内存"
+field_type = "number"
+default = 64
+min = 8
+max = 65536
+unit = "MB"
+
+[[config.fields]]
+key = "max_connections"
+label = "最大连接数"
+field_type = "number"
+default = 1024
+min = 16
+max = 100000
+
+[latest]
+kind = "github"
+repo = "memcached/memcached"
+pattern = '(?m)^(?P<version>\d+\.\d+\.\d+)$'
+eol_api = "memcached"

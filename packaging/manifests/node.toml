@@ -1,0 +1,80 @@
+schema = 1
+id = "node"
+name = "Node.js"
+category = "runtime"
+description = "Node.js 运行时（含 npm），支持多版本并存、全局切换与环境注入"
+homepage = "https://nodejs.org"
+docs = "https://nodejs.org/docs/latest/api/"
+tags = ["node", "javascript", "runtime", "npm"]
+kind = "runtime"
+runtime = "node"
+multi_instance = true
+
+[bin]
+node = "bin/node"
+npm = "bin/npm"
+npx = "bin/npx"
+
+[env]
+NODE_HOME = "{install}"
+NPM_CONFIG_PREFIX = "{data}"
+NPM_CONFIG_CACHE = "{data}/.npm-cache"
+PATH = "{install}/bin:{data}/bin:$PATH"
+
+[[sources]]
+id = "global"
+name = "Node.js 官方分发"
+base = "https://nodejs.org/dist"
+region = "global"
+
+[[sources]]
+id = "cn"
+name = "阿里云镜像"
+base = "https://mirrors.aliyun.com/nodejs-release"
+region = "cn"
+
+[platforms."macos-aarch64"]
+url = "{source}/v{version}/node-v{version}-darwin-arm64.tar.gz"
+checksum_url = "{source}/v{version}/SHASUMS256.txt"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/v{version}/node-v{version}-darwin-x64.tar.gz"
+checksum_url = "{source}/v{version}/SHASUMS256.txt"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/v{version}/node-v{version}-linux-x64.tar.gz"
+checksum_url = "{source}/v{version}/SHASUMS256.txt"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/v{version}/node-v{version}-linux-arm64.tar.gz"
+checksum_url = "{source}/v{version}/SHASUMS256.txt"
+strip_components = 1
+
+[platforms."windows-x86_64"]
+url = "{source}/v{version}/node-v{version}-win-x64.zip"
+checksum_url = "{source}/v{version}/SHASUMS256.txt"
+strip_components = 1
+bin = { node = "node.exe", npm = "npm.cmd", npx = "npx.cmd" }
+
+[[versions]]
+version = "26.15.0"
+status = "latest"
+
+[[versions]]
+version = "24.24.0"
+status = "stable"
+
+[[versions]]
+version = "22.24.0"
+status = "stable"
+
+[latest]
+eol_api = "nodejs"
+github_pattern = '(?m)^v(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "nodejs/node"
+kind = "listing"
+url = "https://nodejs.org/dist/"
+pattern = 'v(?P<version>\d+\.\d+\.\d+)/'

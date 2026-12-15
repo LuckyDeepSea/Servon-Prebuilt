@@ -1,0 +1,143 @@
+schema = 1
+id = "mongodb"
+name = "MongoDB"
+category = "database"
+description = "文档型 NoSQL 数据库"
+homepage = "https://www.mongodb.com"
+docs = "https://www.mongodb.com/docs/"
+tags = ["nosql", "document", "database"]
+kind = "service"
+db_engine = "mongodb"
+multi_instance = true
+
+[default_ports]
+client = 27017
+
+[bin]
+server = "bin/mongod"
+
+[[sources]]
+id = "global"
+name = "MongoDB 官方下载"
+base = "https://fastdl.mongodb.org"
+region = "global"
+
+[platforms."macos-aarch64"]
+url = "{source}/osx/mongodb-macos-arm64-{version}.tgz"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/osx/mongodb-macos-x86_64-{version}.tgz"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/linux/mongodb-linux-x86_64-ubuntu2204-{version}.tgz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/linux/mongodb-linux-aarch64-ubuntu2204-{version}.tgz"
+strip_components = 1
+
+[platforms."windows-x86_64"]
+url = "{source}/windows/mongodb-windows-x86_64-{version}.zip"
+strip_components = 1
+bin = { server = "bin/mongod.exe" }
+
+[[versions]]
+version = "8.0.4"
+status = "latest"
+release_date = "2024-11-19"
+
+[[versions]]
+version = "7.0.14"
+status = "stable"
+release_date = "2024-11-19"
+
+[start]
+program = "{bin:server}"
+args = ["--config", "{config}"]
+ready_timeout_secs = 60
+grace_secs = 20
+
+[start.health]
+type = "tcp"
+port = "client"
+
+[init]
+requires_empty_data = false
+
+[config]
+file = "mongod.conf"
+syntax = "raw"  # 未内置 YAML 解析器：不做结构校验（保存前请自行确认缩进）
+
+template = '''
+# Servon 托管配置：MongoDB {{ version }} · 实例 {{ instance }}
+storage:
+  dbPath: "{{ paths.data }}"
+systemLog:
+  destination: stdout
+  logAppend: false
+  verbosity: {{ fields.verbosity }}
+net:
+  port: {{ ports.client }}
+  bindIp: 127.0.0.1
+  maxIncomingConnections: {{ fields.max_connections }}
+security:
+  authorization: {{ 'enabled' if fields.authorization else 'disabled' }}
+operationProfiling:
+  slowOpThresholdMs: {{ fields.slow_op_threshold_ms }}
+'''
+
+[[config.fields]]
+key = "max_connections"
+label = "最大连接数"
+field_type = "number"
+default = 200
+min = 10
+max = 100000
+
+[[config.fields]]
+key = "authorization"
+label = "启用访问控制"
+field_type = "boolean"
+default = false
+description = "开启前请先创建管理员用户，否则实例将无法登录"
+
+[[config.fields]]
+key = "verbosity"
+label = "日志级别"
+field_type = "select"
+default = "0"
+options = [
+  { value = "0", label = "0 · 仅信息" },
+  { value = "1", label = "1 · 详细" },
+  { value = "2", label = "2 · 调试" },
+]
+
+[[config.fields]]
+key = "slow_op_threshold_ms"
+label = "慢操作阈值"
+field_type = "number"
+default = 100
+min = 0
+max = 60000
+unit = "毫秒"
+
+[db]
+engine = "mongodb"
+superuser = "admin"
+connection_template = "mongodb://{user}:{password}@{host}:{port}/admin"
+default_databases = ["admin", "config", "local"]
+
+[[db.clients]]
+id = "mongosh"
+name = "mongosh（需已安装）"
+kind = "cli"
+target = "mongosh"
+args = ["mongodb://{host}:{port}"]
+
+[[db.clients]]
+id = "url"
+name = "连接串（可粘贴到 Compass / DataGrip）"
+kind = "url"
+target = "mongodb://{host}:{port}"

@@ -1,0 +1,82 @@
+schema = 1
+id = "java"
+name = "Java (JDK)"
+category = "runtime"
+description = "Eclipse Temurin JDK，支持多版本并存（按特性版本安装最新构建）"
+homepage = "https://adoptium.net"
+docs = "https://adoptium.net/docs/"
+tags = ["java", "jdk", "runtime"]
+kind = "runtime"
+runtime = "java"
+multi_instance = true
+
+[bin]
+java = "bin/java"
+javac = "bin/javac"
+jar = "bin/jar"
+
+[env]
+JAVA_HOME = "{install}"
+PATH = "{install}/bin:$PATH"
+
+[[sources]]
+id = "global"
+name = "Adoptium API"
+base = "https://api.adoptium.net/v3/binary/latest"
+region = "global"
+
+# Adoptium 接口按特性版本返回最新构建，无法固定补丁版本（标记为 unpinned）。
+[platforms."macos-aarch64"]
+url = "{source}/{version}/ga/mac/aarch64/jdk/hotspot/normal/eclipse"
+archive = "tar.gz"
+strip_components = 1
+unpinned = true
+
+[platforms."macos-x86_64"]
+url = "{source}/{version}/ga/mac/x64/jdk/hotspot/normal/eclipse"
+archive = "tar.gz"
+strip_components = 1
+unpinned = true
+
+[platforms."linux-x86_64"]
+url = "{source}/{version}/ga/linux/x64/jdk/hotspot/normal/eclipse"
+archive = "tar.gz"
+strip_components = 1
+unpinned = true
+
+[platforms."linux-aarch64"]
+url = "{source}/{version}/ga/linux/aarch64/jdk/hotspot/normal/eclipse"
+archive = "tar.gz"
+strip_components = 1
+unpinned = true
+
+[platforms."windows-x86_64"]
+url = "{source}/{version}/ga/windows/x64/jdk/hotspot/normal/eclipse"
+archive = "zip"
+strip_components = 1
+unpinned = true
+bin = { java = "bin/java.exe", javac = "bin/javac.exe", jar = "bin/jar.exe" }
+
+[[versions]]
+version = "25"
+status = "latest"
+
+[[versions]]
+version = "21"
+status = "stable"
+
+[[versions]]
+version = "17"
+status = "stable"
+
+[[versions]]
+version = "11"
+status = "stable"
+
+[latest]
+kind = "json"
+url = "https://api.adoptium.net/v3/info/available_releases"
+json_key = "available_lts_releases"
+limit = 2
+
+eol_api = "eclipse-temurin"

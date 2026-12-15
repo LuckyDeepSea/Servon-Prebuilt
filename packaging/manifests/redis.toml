@@ -1,0 +1,185 @@
+schema = 1
+id = "redis"
+name = "Redis"
+category = "cache"
+description = "高性能内存键值存储，常用于缓存、队列与分布式锁"
+homepage = "https://redis.io"
+docs = "https://redis.io/docs/"
+tags = ["cache", "kv", "nosql"]
+kind = "service"
+db_engine = "redis"
+multi_instance = true
+
+[default_ports]
+client = 6379
+
+[bin]
+server = "bin/redis-server"
+client = "bin/redis-cli"
+
+[[sources]]
+id = "global"
+name = "Redis 官方下载"
+base = "https://download.redis.io/releases"
+region = "global"
+
+[[sources]]
+id = "cn"
+name = "华为云镜像"
+base = "https://mirrors.huaweicloud.com/redis"
+region = "cn"
+
+# 官方未发布 macOS / Linux 预编译产物：下载源码后在本地构建（需要 make 与 C 编译器）。
+[platforms."macos-aarch64"]
+url = "{source}/redis-{version}.tar.gz"
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/redis-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-x86_64"]
+url = "{source}/redis-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "{source}/redis-{version}.tar.gz"
+strip_components = 1
+
+# Windows 使用社区维护的预编译包（官方无 Windows 产物）。
+[platforms."windows-x86_64"]
+url = "https://github.com/redis-windows/redis-windows/releases/download/{version}/Redis-{version}-Windows-x64-msys2.zip"
+strip_components = 0
+skip_build = true
+bin = { server = "redis-server.exe", client = "redis-cli.exe" }
+
+[[versions]]
+version = "8.12.2"
+status = "latest"
+
+[[versions]]
+version = "8.10.5"
+status = "stable"
+
+[build]
+requires = ["make", "cc"]
+notes = "Redis 官方不提供 macOS/Linux 预编译包，Servon 会在本地编译（约 1-3 分钟）；只构建 src/ 核心（Redis 8 顶层 make 会尝试构建各模块）"
+
+[[build.steps]]
+label = "编译"
+program = "make"
+args = ["-C", "{src}/src", "-j4", "MALLOC=libc"]
+timeout_secs = 1800
+
+[[build.steps]]
+label = "安装"
+program = "make"
+args = ["-C", "{src}/src", "PREFIX={prefix}", "install"]
+timeout_secs = 600
+
+[start]
+program = "{bin:server}"
+args = ["{config}"]
+ready_timeout_secs = 30
+grace_secs = 10
+
+[start.health]
+type = "protocol"
+kind = "redis"
+port = "client"
+
+[init]
+requires_empty_data = false
+
+[config]
+file = "redis.conf"
+syntax = "raw"
+
+template = '''
+# Servon 托管配置：Redis {{ version }} · 实例 {{ instance }}
+bind 127.0.0.1
+port {{ ports.client }}
+dir {{ paths.data }}
+dbfilename dump.rdb
+save {{ fields.save }}
+appendonly {{ 'yes' if fields.appendonly else 'no' }}
+maxmemory {{ fields.maxmemory }}
+maxmemory-policy {{ fields.maxmemory_policy }}
+databases {{ fields.databases }}
+protected-mode yes
+daemonize no
+logfile ""
+{% if password %}
+requirepass {{ password }}
+{% endif %}
+'''
+
+[[config.fields]]
+key = "maxmemory"
+label = "最大内存"
+field_type = "string"
+default = "256mb"
+description = "超过后按 maxmemory-policy 淘汰"
+
+[[config.fields]]
+key = "maxmemory_policy"
+label = "内存淘汰策略"
+field_type = "select"
+default = "noeviction"
+options = [
+  { value = "noeviction", label = "noeviction（默认）" },
+  { value = "allkeys-lru", label = "allkeys-lru" },
+  { value = "volatile-lru", label = "volatile-lru" },
+  { value = "allkeys-lfu", label = "allkeys-lfu" },
+  { value = "volatile-ttl", label = "volatile-ttl" },
+]
+
+[[config.fields]]
+key = "save"
+label = "RDB 快照策略"
+field_type = "string"
+default = "900 1 300 10 60 10000"
+description = "格式：<秒> <变更数>，多个规则用空格分隔；留空表示关闭"
+
+[[config.fields]]
+key = "appendonly"
+label = "AOF 持久化"
+field_type = "boolean"
+default = false
+
+[[config.fields]]
+key = "databases"
+label = "数据库数量"
+field_type = "number"
+default = 16
+min = 1
+max = 1024
+restart = "restart"
+
+[db]
+engine = "redis"
+superuser = "default"
+client = "client"
+connection_template = "redis://:{password}@{host}:{port}"
+default_databases = ["0"]
+
+[[db.clients]]
+id = "cli"
+name = "redis-cli 命令行客户端"
+kind = "cli"
+target = "{bin:client}"
+args = ["-h", "{host}", "-p", "{port}", "-a", "{password}"]
+
+[[db.clients]]
+id = "url"
+name = "连接串（可粘贴到 AnotherRedisDesktopManager / RedisInsight）"
+kind = "url"
+target = "redis://:{password}@{host}:{port}"
+
+[latest]
+eol_api = "redis"
+github_pattern = '(?m)^(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "redis/redis"
+kind = "listing"
+url = "https://download.redis.io/releases/"
+pattern = 'redis-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'

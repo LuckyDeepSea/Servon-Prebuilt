@@ -1,0 +1,239 @@
+schema = 1
+id = "postgresql"
+name = "PostgreSQL"
+category = "database"
+description = "功能强大的开源对象关系型数据库，支持多版本实例隔离"
+homepage = "https://www.postgresql.org"
+docs = "https://www.postgresql.org/docs/"
+tags = ["sql", "rdbms", "database", "pg"]
+kind = "service"
+db_engine = "postgres"
+multi_instance = true
+
+[default_ports]
+client = 5432
+
+[bin]
+server = "bin/postgres"
+client = "bin/psql"
+dump = "bin/pg_dump"
+dumpall = "bin/pg_dumpall"
+restore = "bin/psql"
+init = "bin/initdb"
+ctl = "bin/pg_ctl"
+
+[[sources]]
+id = "global"
+name = "EnterpriseDB 官方二进制"
+base = "https://get.enterprisedb.com/postgresql"
+region = "global"
+
+[platforms."macos-aarch64"]
+url = "{source}/postgresql-{version}-1-osx-arm64-binaries.zip"
+skip_build = true
+strip_components = 1
+
+[platforms."macos-x86_64"]
+url = "{source}/postgresql-{version}-1-osx-binaries.zip"
+skip_build = true
+strip_components = 1
+
+# EDB 已不再提供可直接下载的 Linux 二进制包（返回 403），Linux 改为官方源码构建
+[platforms."linux-x86_64"]
+url = "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.gz"
+strip_components = 1
+
+[platforms."linux-aarch64"]
+url = "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.gz"
+strip_components = 1
+
+[platforms."windows-x86_64"]
+url = "{source}/postgresql-{version}-1-windows-x64-binaries.zip"
+skip_build = true
+strip_components = 1
+bin = { server = "bin/postgres.exe", client = "bin/psql.exe", dump = "bin/pg_dump.exe", dumpall = "bin/pg_dumpall.exe", restore = "bin/psql.exe", init = "bin/initdb.exe", ctl = "bin/pg_ctl.exe" }
+
+[[versions]]
+version = "19.0"
+status = "latest"
+
+[[versions]]
+version = "18.7"
+status = "stable"
+
+[start]
+program = "{bin:server}"
+args = ["-D", "{data}", "-c", "config_file={config}", "-p", "{port:client}", "-h", "127.0.0.1", "?unix:-k", "?unix:{etc}"]
+stop_command = ["{bin:ctl}", "-D", "{data}", "-m", "fast", "stop"]
+ready_timeout_secs = 60
+grace_secs = 15
+
+[start.health]
+type = "protocol"
+kind = "postgres"
+port = "client"
+
+[[init.steps]]
+label = "初始化数据目录（initdb）"
+program = "{bin:init}"
+args = ["-D", "{data}", "-U", "{user}", "-E", "UTF8", "--locale=C", "--auth-local=trust", "--auth-host=scram-sha-256", "--pwfile={pwfile}"]
+timeout_secs = 600
+
+[config]
+file = "postgresql.conf"
+syntax = "raw"
+validate = ["{bin:server}", "-D", "{data}", "-C", "port", "-c", "config_file={config}"]
+
+template = '''
+# Servon 托管配置：PostgreSQL {{ version }} · 实例 {{ instance }}
+listen_addresses = '127.0.0.1'
+port = {{ ports.client }}
+max_connections = {{ fields.max_connections }}
+shared_buffers = '{{ fields.shared_buffers }}'
+work_mem = '{{ fields.work_mem }}'
+maintenance_work_mem = '{{ fields.maintenance_work_mem }}'
+effective_cache_size = '{{ fields.effective_cache_size }}'
+wal_level = {{ fields.wal_level }}
+max_wal_size = '{{ fields.max_wal_size }}'
+log_min_messages = {{ fields.log_min_messages }}
+log_timezone = '{{ fields.timezone }}'
+timezone = '{{ fields.timezone }}'
+logging_collector = off
+lc_messages = 'C'
+{% if os != 'windows' %}
+unix_socket_directories = '{{ paths.etc }}'
+{% endif %}
+'''
+
+[[config.fields]]
+key = "max_connections"
+label = "最大连接数"
+field_type = "number"
+default = 100
+min = 10
+max = 10000
+unit = "连接"
+
+[[config.fields]]
+key = "shared_buffers"
+label = "共享缓冲区"
+field_type = "string"
+default = "128MB"
+description = "建议为物理内存的 25%"
+
+[[config.fields]]
+key = "work_mem"
+label = "单操作内存"
+field_type = "string"
+default = "4MB"
+
+[[config.fields]]
+key = "maintenance_work_mem"
+label = "维护操作内存"
+field_type = "string"
+default = "64MB"
+
+[[config.fields]]
+key = "effective_cache_size"
+label = "有效缓存估算"
+field_type = "string"
+default = "512MB"
+
+[[config.fields]]
+key = "wal_level"
+label = "WAL 级别"
+field_type = "select"
+default = "replica"
+restart = "restart"
+options = [
+  { value = "minimal", label = "minimal" },
+  { value = "replica", label = "replica（默认）" },
+  { value = "logical", label = "logical" },
+]
+
+[[config.fields]]
+key = "max_wal_size"
+label = "WAL 上限"
+field_type = "string"
+default = "1GB"
+
+[[config.fields]]
+key = "log_min_messages"
+label = "日志级别"
+field_type = "select"
+default = "warning"
+options = [
+  { value = "debug1", label = "debug1" },
+  { value = "info", label = "info" },
+  { value = "notice", label = "notice" },
+  { value = "warning", label = "warning（默认）" },
+  { value = "error", label = "error" },
+]
+
+[[config.fields]]
+key = "timezone"
+label = "时区"
+field_type = "select"
+default = "Asia/Shanghai"
+options = [
+  { value = "Asia/Shanghai", label = "Asia/Shanghai" },
+  { value = "UTC", label = "UTC" },
+]
+
+[db]
+engine = "postgres"
+superuser = "postgres"
+client = "client"
+dump = "dump"
+restore = "restore"
+connection_template = "postgresql://{user}:{password}@{host}:{port}/postgres"
+default_databases = ["postgres", "template0", "template1"]
+
+[[db.clients]]
+id = "cli"
+name = "psql 命令行客户端"
+kind = "cli"
+target = "{bin:client}"
+args = ["-h", "{host}", "-p", "{port}", "-U", "{user}", "-d", "postgres"]
+
+[[db.clients]]
+id = "url"
+name = "连接串（可粘贴到 DataGrip / TablePlus / Navicat）"
+kind = "url"
+target = "postgresql://{user}:{password}@{host}:{port}/postgres"
+
+# 源码 FTP 列表给出最新版本；用 EDB 二进制包探活，避免加入尚未发布二进制的版本
+[latest]
+eol_api = "postgresql"
+github_pattern = '(?m)^REL_(?P<major>\d+)_(?P<minor>\d+)$'
+github_repo = "postgres/postgres"
+kind = "listing"
+url = "https://www.postgresql.org/ftp/source/"
+pattern = 'v(?P<version>\d+\.\d+)/'
+verify_url = "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.gz"
+
+# Linux 源码构建（macOS / Windows 使用预编译包，模板中已标记 skip_build）
+[build]
+requires = ["cc", "make"]
+notes = "Linux 使用官方源码构建：需要 C 编译器与 make；不依赖 readline / zlib / ICU"
+
+[[build.steps]]
+label = "配置"
+program = "./configure"
+args = ["--prefix={prefix}", "--without-readline", "--without-zlib", "--without-icu"]
+cwd = "{src}"
+timeout_secs = 900
+
+[[build.steps]]
+label = "编译"
+program = "make"
+args = ["-j4"]
+cwd = "{src}"
+timeout_secs = 3600
+
+[[build.steps]]
+label = "安装"
+program = "make"
+args = ["install"]
+cwd = "{src}"
+timeout_secs = 900
