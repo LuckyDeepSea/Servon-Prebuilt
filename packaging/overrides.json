@@ -5,19 +5,5 @@
     "skip_requires": "预检时忽略这些工具（清单列多了、实际不需要时）",
     "strict_requires": "设为 false 时，工具缺失只告警不中断",
     "add": "给第一条构建步骤追加参数；`brew:<公式>` 会解析成 brew --prefix"
-  },
-  "nginx": {
-    "linux-x86_64": {
-      "_原因": "Ubuntu 22.04 的 OpenSSL 3.0.2 没有 QUIC，--with-http_v3_module 会让 configure 直接失败",
-      "remove": [
-        "--with-http_v3_module"
-      ]
-    },
-    "linux-aarch64": {
-      "_原因": "同上",
-      "remove": [
-        "--with-http_v3_module"
-      ]
-    }
   }
 }

@@ -75,6 +75,28 @@ redis 8.12.2、ruby 4.0.10、memcached 1.6.47 —— 7 个需要源码构建的�
 | `?if:jobs:-j{jobs}` | 并行度 | `min(核数, 内存GiB/2)`，上限 8 |
 | `sha256 = "{version_sha}"` | 版本级校验和 | 由 plan 传入的 `sha256` 注入 |
 
+## 补发产物（构建成功但发布失败时）
+
+构建产物会以 Actions artifact 形式保留 30 天，发布失败时**不必重新构建**：
+
+**推荐：用「补发产物」workflow**（Actions → 左侧选 `补发产物` → Run workflow，填那次运行的 ID）
+
+它会下载该次运行的全部 `prebuilt-*` 产物，再走与发布 job **同一套**发布逻辑
+（`.github/actions/publish`：拉取已发布索引 → 合并 → 先产物后索引上传 → 端到端校验）。
+
+> 注意：GitHub 的 **Re-run failed jobs 会沿用当时那次运行的 commit**（旧的 workflow 定义），
+> 所以修好 workflow 之后必须用**新一轮**或**补发 workflow**，直接重跑失败 job 仍会失败在老地方。
+
+本地手动补发（等价）：
+
+```bash
+gh run download <RUN_ID> -p 'prebuilt-*' -D assets   # 每个 artifact 一个目录
+gh release download prebuilt -p index.json -D existing 2>/dev/null || true
+node packaging/merge-index.mjs                        # 与 workflow 同一份合并逻辑
+gh release upload prebuilt assets/*/*.tar.gz --clobber
+gh release upload prebuilt index.json --clobber
+```
+
 ## 发布后校验（`verify.mjs`）
 
 publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能装上：
@@ -99,15 +121,35 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 
 ```json
 {
-  "nginx": { "linux-x86_64": { "remove": ["--with-http_v3_module"] } },
-  "示例":  { "macos-aarch64": { "add": ["--with-xxx=brew:公式名"] } }
+  "示例": { "macos-aarch64": { "add": ["--with-xxx=brew:公式名"] } }
 }
 ```
 
-> 当前实际内容只有 nginx 那一项；`add` 是备用能力（例如清单没覆盖、只有流水线需要时）。
+> 当前**没有启用的覆盖项**；`add` / `remove` 是备用能力（清单没覆盖、只有流水线需要时）。
 
 - `remove`：从构建参数里移除；`add`：给第一条步骤追加（`brew:<公式>` 自动解析成 `brew --prefix`）；
+
+> nginx 的 `--with-http_v3_module` 不再靠这里覆盖：清单已改成 `?if:openssl_quic:--with-http_v3_module`，
+> 由探测注入 `openssl_quic`（系统 OpenSSL ≥ 3.2 才有 QUIC API）。老 runner（22.04 / 24.04 的 3.0.x）
+> 自动跳过该参数，`ubuntu-latest`(26.04, 3.5.x) 保留 HTTP/3——应用侧源码编译同理。
+
+> **流水线不使用 `region = "cn"` 的源**——GitHub runner 在境外，国内镜像既慢又可能连不上；
+> 应用侧仍然保留这些源，供国内用户使用。
 - `skip_requires` / `strict_requires: false`：放宽工具预检。
+
+## 强制重建已发布的产物
+
+产物已发布但有问题（例如重定位漏了库）时，plan 会按已发布索引**跳过**它。
+Run workflow 时把 **`force`** 勾上（布尔开关）就会忽略索引、把本轮选中的服务全部重编：
+
+```text
+services = nginx,php   + force = true   → 只重编 nginx / php
+services = （留空）     + force = true   → 全部服务都重编
+services = nginx,php   + force = false  → 只构建 nginx / php 里还没发布的新版本
+
+force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-build all`
+（也支持 `--force-build nginx,php` 只强制某些服务）。
+```
 
 ## GitHub Actions 输入
 
@@ -117,14 +159,22 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 ## 流水线做了什么
 
 1. **读内置清单**：`src-tauri/src/manifest/builtin/<id>.toml` 的 `platforms`（源码 URL）与 `build.steps`；
-2. **下载 + 校验**：清单有 `sha256` / `checksum_url` 时强制校验，没有会告警；
+2. **下载 + 校验**：依次尝试清单声明的**所有源**（跳过 `region = "cn"` 的国内镜像——
+   GitHub runner 在境外，国内镜像既慢又可能连不上），单个源失败自动换下一个；
+   `curl` 加 30s 连接超时，避免连不上时白等数分钟。校验和也在换源循环里：
+   镜像返回 200 但内容不对（错误页 / 不同文件）时同样换源。清单没有 `sha256` /
+   `checksum_url` 时会告警；
 3. **构建**：按 `build.steps` 执行（`{src}` / `{prefix}` / 版本变量自动展开），装到哨兵前缀；
 4. **可重定位**（关键）：
    - macOS：`otool -L` 找出非系统动态库 → 复制到 `lib/` → `install_name_tool -change` 改成 `@rpath/<name>` → 补 `@loader_path/../lib` → **`codesign -f -s -`**（arm64 必须有签名才能执行）；
    - Linux：`ldd` 找非系统 `.so` → 复制到 `lib/` → `patchelf --set-rpath '$ORIGIN/../lib'`；
-   - Windows：无需改写， DLL 随包即可；
-5. **打包**：统一 `tar.gz` + sha256（bsdtar 在三个平台都自带，解压 zip 也用它）；
-6. **写索引**：合并进 `dist/index.json`（同服务同版本的同平台产物会被替换）。
+   - Windows 不构建（各服务均为官方预编译或清单未声明），无需重定位；
+5. **打包**：统一 `tar.gz` + sha256（bsdtar 在 macOS / Linux 上都自带，解压 zip 也用它）；
+6. **写索引**：每个构建 job 写自己的 `dist/index.json`，随产物一起上传为 artifact；
+7. **发布**（`.github/actions/publish`，发布 job 与「补发产物」workflow 共用）：
+   拉取已发布索引 → `merge-index.mjs` 合并（同服务同版本的同平台产物会被替换，其余平台保留）
+   → **先传产物、最后传索引**（中途失败不会发布指向缺失产物的索引）→ `verify.mjs` 端到端校验。
+   一个产物都没有时不上传，避免用「只剩本轮」的索引覆盖已发布索引。
 
 ## 在 Servon 里使用
 
@@ -139,8 +189,9 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 plan               自动发现 → matrix_macos_arm64 / matrix_macos_x64 / matrix_other / targets
  ├─ warm-macos-arm64 ─→ build-macos-arm64   （arm64 有 bottle，预热很快）
  ├─ warm-macos-x64   ─→ build-macos-x64     （Intel 无 bottle，要源码编译，慢）
- └─ build                                  （Linux / Windows，不等预热）
-publish            合并索引 → 上传 Release → 端到端校验
+ └─ build                                  （Linux，不等预热）
+publish            合并索引 → 上传 Release → 端到端校验（.github/actions/publish）
+补发产物           复用某次运行已构建的产物，走同一套发布逻辑（workflow_dispatch）
 ```
 
 **预热按架构拆开**：arm64 预热完就能开始构建，不用等 Intel 那几十分钟。
@@ -153,8 +204,12 @@ publish            合并索引 → 上传 Release → 端到端校验
   （redis 1 个、php 10 个），不再全量装 21 个。
 - **Homebrew 缓存**：key 带 `github.run_id`，预热 job 的升级结果能写回并被后续 job / 下一轮继承；
   `restore-keys` 前缀匹配拿最新那份，7 天未访问自动清理，仓库上限 10GB。
-  Intel 上 `brew --prefix` 是 `/usr/local`（还放着 runner 自带的 PowerShell 等），所以**只缓存 brew 管理的子目录**
-  （`Cellar` / `opt` / `bin` / `lib` / `include` / `share` / `etc` / `sbin` / `var`），避免体积翻倍和恢复冲突。
+  Intel 上 `brew --prefix` 是 `/usr/local`，但那里**混着 runner 自带工具**，所以只缓存 brew 独占的
+  `Cellar` / `opt` / `etc`：`etc` 必须留（`ca-certificates` 的证书包、`openssl` 的配置由
+  post_install 写在这里，缺了 TLS 校验失败）；`bin` / `lib` / `include` 等几乎都是指向 Cellar 的
+  符号链接，由安装后的 `brew link --overwrite` 重建，不进缓存。
+  Apple Silicon 缓存整个 `/opt/homebrew`（brew 独占）。
+  ⚠️ 新增公式时要重新核对它的 post_install 是否往**前缀目录**写真实文件，方法见 `brew-cache` 里的注释。
 
 ## 已验证
 

@@ -28,6 +28,12 @@ base = "https://go.dev/dl"
 region = "global"
 
 [[sources]]
+id = "google"
+name = "Google 官方下载"
+base = "https://dl.google.com/go"
+region = "global"
+
+[[sources]]
 id = "cn"
 name = "阿里云镜像"
 base = "https://mirrors.aliyun.com/golang"

@@ -182,11 +182,25 @@ const discoverVersions = async (spec) => {
 
 // ---------------------------------------------------------------- 规划
 
+// `--force-build nginx,php`（或 `all`）：忽略这些服务在已发布索引里的记录，强制重编。
+// 用于「产物已发布但有问题」的情况——否则它们会被索引跳过，永远修不好。
+const forceBuild = new Set(
+  String(args['force-build'] ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean),
+);
+const forceAll = forceBuild.has('all');
+if (forceBuild.size > 0) {
+  console.log(`  强制重建：${forceAll ? '全部服务' : [...forceBuild].join(', ')}`);
+}
+
 const built = new Set();
-if (existsSync(indexPath)) {
+if (existsSync(indexPath) && !forceAll) {
   try {
     const index = JSON.parse(readFileSync(indexPath, 'utf8'));
     for (const [service, versions] of Object.entries(index.services ?? {})) {
+      if (forceBuild.has(service)) continue;
       for (const entry of versions) {
         for (const artifact of entry.artifacts ?? []) {
           built.add(`${service}@${entry.version}@${artifact.os}-${artifact.arch}`);

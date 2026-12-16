@@ -1,16 +1,21 @@
-name: prebuilt
+name: 预编译包构建
 
 on:
   workflow_dispatch:
     inputs:
       services:
-        description: '只构建指定服务（逗号分隔，留空=全部需要源码构建的服务）'
+        description: '构建范围：只处理这些服务（逗号分隔；留空=全部）。已发布的版本默认跳过，要重编请勾 force'
         required: false
         default: ''
       limit:
-        description: '每个服务构建最近几个版本'
+        description: '每个服务构建最近几个版本（默认 2）'
         required: false
         default: '2'
+      force:
+        description: '忽略已发布索引，把本轮选中的服务全部重编（含已发布的版本）'
+        type: boolean
+        required: false
+        default: false
       macos_x64_runner:
         description: 'macOS x64 runner（macos-13 已下线；无效标签不会报错，job 会一直排队）'
         type: choice
@@ -56,8 +61,13 @@ concurrency:
   group: prebuilt
   cancel-in-progress: false
 
+env:
+  # 产物下载地址前缀（3 个构建 job + 发布后校验共用）
+  RELEASE_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+
 jobs:
   plan:
+    name: "📋 规划（检测版本 + 生成构建矩阵）"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -67,8 +77,10 @@ jobs:
       targets: ${{ steps.plan.outputs.targets }}
       empty: ${{ steps.plan.outputs.empty }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
       - name: 安装规划依赖
@@ -77,7 +89,16 @@ jobs:
       - name: 拉取已发布索引（跳过已构建的版本）
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download prebuilt -p index.json -D dist || true
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # 拉不到就当「全部需要构建」——不会发错产物，但会白跑一遍，所以要给出可见的警告
+          if ! gh release download prebuilt -p index.json -D dist 2>download.err; then
+            if grep -qi "not found\|404" download.err; then
+              echo "::notice::尚无已发布索引（首次运行），本轮构建全部版本"
+            else
+              echo "::warning::拉取已发布索引失败，本轮将重建全部版本：$(cat download.err)"
+            fi
+          fi
       - name: 自动检测最新版本并生成构建矩阵
         id: plan
         working-directory: packaging
@@ -94,6 +115,9 @@ jobs:
           if [ -n "${{ github.event.inputs.services }}" ]; then
             ARGS+=(--services "${{ github.event.inputs.services }}")
           fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            ARGS+=(--force-build all)
+          fi
           # 注意：本步骤在 packaging/ 下运行，而上面的索引下载在仓库根，必须用绝对路径
           INDEX="$GITHUB_WORKSPACE/dist/index.json"
           if [ -f "$INDEX" ]; then
@@ -108,7 +132,8 @@ jobs:
           # 规划文件必须生成，否则 build 阶段拿不到模板变量
           test -f plan.json || { echo "::error::plan.json 未生成"; exit 1; }
           echo "plan.json 条目数：$(node -e 'console.log(require("./plan.json").length)')" 
-      - uses: actions/upload-artifact@v7
+      - name: 上传产物
+        uses: actions/upload-artifact@v7
         with:
           name: plan
           path: |
@@ -130,11 +155,14 @@ jobs:
       HOMEBREW_NO_ENV_HINTS: '1'
       HOMEBREW_NO_ANALYTICS: '1'
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-      - uses: ./.github/actions/warm-brew
+      - name: 预热 Homebrew（恢复缓存 + 安装公式）
+        uses: ./.github/actions/warm-brew
         with:
           targets: ${{ needs.plan.outputs.targets }}
 
@@ -151,11 +179,14 @@ jobs:
       HOMEBREW_NO_ENV_HINTS: '1'
       HOMEBREW_NO_ANALYTICS: '1'
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-      - uses: ./.github/actions/warm-brew
+      - name: 预热 Homebrew（恢复缓存 + 安装公式）
+        uses: ./.github/actions/warm-brew
         with:
           targets: ${{ needs.plan.outputs.targets }}
 
@@ -175,17 +206,20 @@ jobs:
       HOMEBREW_NO_ENV_HINTS: '1'
       HOMEBREW_NO_ANALYTICS: '1'
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-      - uses: ./.github/actions/build
+      - name: 安装依赖并构建免编译包
+        uses: ./.github/actions/build
         with:
           service: ${{ matrix.service }}
           version: ${{ matrix.version }}
           target_os: ${{ matrix.target_os }}
           arch: ${{ matrix.arch }}
-          base_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+          base_url: ${{ env.RELEASE_BASE_URL }}
 
   build-macos-x64:
     name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · macos-x64"
@@ -203,17 +237,20 @@ jobs:
       HOMEBREW_NO_ENV_HINTS: '1'
       HOMEBREW_NO_ANALYTICS: '1'
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-      - uses: ./.github/actions/build
+      - name: 构建免编译包
+        uses: ./.github/actions/build
         with:
           service: ${{ matrix.service }}
           version: ${{ matrix.version }}
           target_os: ${{ matrix.target_os }}
           arch: ${{ matrix.arch }}
-          base_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+          base_url: ${{ env.RELEASE_BASE_URL }}
 
   build:
     name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
@@ -225,19 +262,23 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
-      - uses: ./.github/actions/build
+      - name: 构建免编译包
+        uses: ./.github/actions/build
         with:
           service: ${{ matrix.service }}
           version: ${{ matrix.version }}
           target_os: ${{ matrix.target_os }}
           arch: ${{ matrix.arch }}
-          base_url: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+          base_url: ${{ env.RELEASE_BASE_URL }}
 
   publish:
+    name: "🚀 发布（合并索引 + 上传 + 校验）"
     needs: [plan, build-macos-arm64, build-macos-x64, build]
     # 部分构建失败也要把成功的产物发出去（否则一次失败会让整轮白跑）
     if: ${{ !cancelled() && needs.plan.outputs.empty != 'true' }}
@@ -247,56 +288,18 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      # gh 需要在 git 仓库里才能定位目标仓库；发布后校验也要跑 packaging/verify.mjs
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 下载产物
+        uses: actions/download-artifact@v8
         with:
           path: assets
           pattern: prebuilt-*
           merge-multiple: false
-      - name: 拉取已发布索引（避免覆盖后丢失历史产物）
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download prebuilt -p index.json -D existing || true
-      - name: 合并索引（已发布 + 本次构建）
-        run: |
-          node -e '
-            const fs = require("fs");
-            const merged = { schema: 1, updated_at: new Date().toISOString(), services: {} };
-            // 先放已发布的，再让本次构建覆盖同服务同版本同平台
-            const base = "existing/index.json";
-            if (fs.existsSync(base)) {
-              const old = JSON.parse(fs.readFileSync(base, "utf8"));
-              for (const [svc, versions] of Object.entries(old.services ?? {})) {
-                merged.services[svc] = JSON.parse(JSON.stringify(versions));
-              }
-            }
-            for (const dir of fs.readdirSync("assets")) {
-              const p = `assets/${dir}/index.json`;
-              if (!fs.existsSync(p)) continue;
-              const data = JSON.parse(fs.readFileSync(p, "utf8"));
-              for (const [svc, versions] of Object.entries(data.services)) {
-                const list = (merged.services[svc] ??= []);
-                for (const v of versions) {
-                  const hit = list.find((x) => x.version === v.version);
-                  if (hit) {
-                    const incoming = v.artifacts ?? [];
-                    const keys = new Set(incoming.map((a) => `${a.os}-${a.arch}`));
-                    // 本次构建的产物覆盖同平台旧产物，其余平台保留
-                    hit.artifacts = [...(hit.artifacts ?? []).filter((a) => !keys.has(`${a.os}-${a.arch}`)), ...incoming];
-                    if (v.status) hit.status = v.status;
-                  } else list.push(v);
-                }
-              }
-            }
-            fs.writeFileSync("index.json", JSON.stringify(merged, null, 2));
-            console.log("合并服务：", Object.keys(merged.services).join(", "));
-          '
-      - name: 发布到 Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view prebuilt >/dev/null 2>&1 || gh release create prebuilt --title "Servon 预编译包" --notes "自动构建的免编译安装包与版本索引"
-          gh release upload prebuilt index.json assets/*/*.tar.gz --clobber
-      - name: 发布后校验（确保 Servon 真能装上）
-        env:
-          BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
-        run: node packaging/verify.mjs
+      # 与「补发产物」workflow 共用同一套发布逻辑
+      - name: 发布到 Release（合并索引 + 上传 + 校验）
+        uses: ./.github/actions/publish
+        with:
+          token: ${{ github.token }}
+          base_url: ${{ env.RELEASE_BASE_URL }}

@@ -27,6 +27,12 @@ name = "Ruby 官方缓存"
 base = "https://cache.ruby-lang.org/pub/ruby"
 region = "global"
 
+[[sources]]
+id = "ftp"
+name = "Ruby 官方 FTP"
+base = "https://ftp.ruby-lang.org/pub/ruby"
+region = "global"
+
 [platforms."macos-aarch64"]
 url = "{source}/{series}/ruby-{version}.tar.gz"
 strip_components = 1

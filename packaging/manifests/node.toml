@@ -33,6 +33,12 @@ name = "阿里云镜像"
 base = "https://mirrors.aliyun.com/nodejs-release"
 region = "cn"
 
+[[sources]]
+id = "nju"
+name = "南京大学镜像"
+base = "https://mirror.nju.edu.cn/nodejs-release"
+region = "cn"
+
 [platforms."macos-aarch64"]
 url = "{source}/v{version}/node-v{version}-darwin-arm64.tar.gz"
 checksum_url = "{source}/v{version}/SHASUMS256.txt"

@@ -1,0 +1,46 @@
+name: 补发产物
+
+# 构建成功但发布失败时，用那次运行已构建好的产物直接补发，不必重新构建
+# （Actions artifact 默认保留 30 天）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '要补发的运行 ID（构建成功但发布失败的那次，在其页面 URL 里）'
+        required: true
+
+# 与主流水线共用并发组：避免与正在进行的发布互相覆盖索引
+concurrency:
+  group: prebuilt
+  cancel-in-progress: false
+
+env:
+  RELEASE_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+
+jobs:
+  republish:
+    name: "♻️ 补发产物（复用已有构建）"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 下载指定运行的产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # 每个 artifact 一个目录，与 actions/download-artifact 的结构一致
+          gh run download "${{ inputs.run_id }}" -p 'prebuilt-*' -D assets
+          echo "下载到 $(find assets -name '*.tar.gz' | wc -l | tr -d ' ') 个产物"
+
+      - name: 发布到 Release（合并索引 + 上传 + 校验）
+        uses: ./.github/actions/publish
+        with:
+          token: ${{ github.token }}
+          base_url: ${{ env.RELEASE_BASE_URL }}

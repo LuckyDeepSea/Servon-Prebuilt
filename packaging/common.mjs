@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/** 仓库根目录（`packaging/` 的上一级）。 */
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** 头文件首段 / 工具名 → Homebrew 公式名（很多库 keg-only 且带版本后缀）。 */
@@ -111,6 +112,7 @@ export const resolveBrewFormula = (lib, version, build) => {
   return null;
 };
 
+/** 版本降序比较（供 `sort` 用，最新的在前）。 */
 export const compareVersionsDesc = (a, b) => {
   const parse = (value) => String(value).split(/[.\-+]/).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
   const left = parse(a);

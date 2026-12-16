@@ -65,7 +65,7 @@ notes = "stable 稳定版本"
 [build]
 requires = ["cc", "make", "pcre2-config"]
 requires_libs = ["openssl/opensslv.h", "zlib.h", "pcre2.h"]
-notes = "HTTP/3 需要 OpenSSL 3.x（--with-http_v3_module）；缺少依赖时 configure 会给出明确报错"
+notes = "HTTP/3 需要 OpenSSL >= 3.2（QUIC API）；低版本会自动跳过 --with-http_v3_module"
 
 # 较新版本支持 OpenSSL 4（HTTP/3 还需要它的 QUIC API），更老版本用 @3
 [build.brew_formula_rules]
@@ -85,7 +85,8 @@ args = [
   "?if:openssl_prefix:--with-ld-opt=-L{openssl_prefix}/lib",
   "--with-http_ssl_module",
   "--with-http_v2_module",
-  "--with-http_v3_module",
+  # OpenSSL >= 3.2 才有 QUIC API（探测注入 openssl_quic）；低版本（如 Ubuntu 3.0.x）跳过
+  "?if:openssl_quic:--with-http_v3_module",
   "--with-http_gzip_static_module",
   "--with-http_realip_module",
   "--with-threads",
@@ -109,7 +110,9 @@ timeout_secs = 600
 
 [start]
 program = "{bin:server}"
-args = ["-c", "{config}", "-g", "daemon off;"]
+# `-e` 覆盖编译期默认的错误日志路径：nginx 在解析 `-c` 配置之前就会先打开它，
+# 而编译时的 prefix 是构建机哨兵路径（本机不存在）→ 会 alert "could not open error log file"
+args = ["-c", "{config}", "-e", "{logs}/error.log", "-g", "daemon off;"]
 ready_timeout_secs = 30
 grace_secs = 10
 
@@ -125,7 +128,7 @@ writes_marker = false
 [config]
 file = "nginx.conf"
 syntax = "nginx"
-validate = ["{bin:server}", "-t", "-c", "{config}"]
+validate = ["{bin:server}", "-t", "-c", "{config}", "-e", "{logs}/error.log"]
 
 template = '''
 # Servon 托管配置：Nginx {{ version }} · 实例 {{ instance }}
@@ -160,6 +163,15 @@ http {
     scgi_temp_path {{ paths.tmp }}/nginx-{{ instance }}/scgi;
 
     include {{ paths.etc }}/sites-enabled/*.conf;
+
+    # 兜底 server：还没启用任何站点时也要监听 http 端口，
+    # 否则没有 listener → 健康检查连不上 → 实例启动后被回收
+    server {
+        listen {{ ports.http }} default_server;
+        server_name _;
+        default_type text/plain;
+        return 200 'Servon Nginx · 尚未启用站点';
+    }
 }
 '''
 

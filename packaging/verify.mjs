@@ -10,10 +10,15 @@
  *      BASE_URL=... node verify.mjs （校验索引可匿名访问）
  */
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+/** 并发校验的产物数（每个产物一个独立下载 + sha256 + 列归档） */
+const CONCURRENCY = 4;
 
 const BASE_URL = (process.env.BASE_URL ?? '').replace(/\/$/, '');
 const failures = [];
@@ -57,43 +62,62 @@ if (fresh.length === 0) {
   process.exit(failures.length > 0 ? 1 : 0);
 }
 
-// ---------- 3) 逐个下载校验 ----------
+// ---------- 3) 逐个下载校验（并发） ----------
 const work = mkdtempSync(join(tmpdir(), 'verify-'));
 let checked = 0;
-for (const { service, version, artifact } of fresh) {
+
+/** 校验单个产物；失败信息追加到共享的 failures */
+const checkOne = async ({ service, version, artifact }) => {
   const label = `${service} ${version} ${artifact.os}-${artifact.arch}`;
   const target = join(work, `${service}-${version}-${artifact.os}-${artifact.arch}.tar.gz`);
   try {
-    execFileSync('curl', ['-fsSL', '--retry', '3', '--max-time', '900', '-o', target, artifact.url], {
-      stdio: 'pipe',
-      maxBuffer: 8 * 1024 * 1024,
-    });
+    await execFileAsync(
+      'curl',
+      ['-fsSL', '--retry', '3', '--max-time', '900', '-o', target, artifact.url],
+      { maxBuffer: 8 * 1024 * 1024 },
+    );
   } catch (error) {
-    failures.push(`${label}：下载失败（${artifact.url}）${error.message.split('\n')[0]}`);
-    continue;
+    failures.push(`${label}：下载失败（${artifact.url}）${String(error.message).split('\n')[0]}`);
+    return;
   }
 
   const sha = createHash('sha256').update(readFileSync(target)).digest('hex');
   if (artifact.sha256 && sha !== artifact.sha256) {
-    failures.push(`${label}：sha256 不一致（索引 ${artifact.sha256.slice(0, 12)}… / 实际 ${sha.slice(0, 12)}…）`);
-    continue;
+    failures.push(
+      `${label}：sha256 不一致（索引 ${artifact.sha256.slice(0, 12)}… / 实际 ${sha.slice(0, 12)}…）`,
+    );
+    return;
   }
 
   // 归档内是否包含声明的 bin 角色
-  const listing = execFileSync('tar', ['-tzf', target], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    .split('\n')
-    .map((line) => line.trim().replace(/^\.\//, ''))
-    .filter(Boolean);
+  let listing;
+  try {
+    const { stdout } = await execFileAsync('tar', ['-tzf', target], {
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    listing = stdout
+      .split('\n')
+      .map((line) => line.trim().replace(/^\.\//, ''))
+      .filter(Boolean);
+  } catch (error) {
+    failures.push(`${label}：归档无法读取（${String(error.message).split('\n')[0]}）`);
+    return;
+  }
   const missingRoles = Object.entries(artifact.bin ?? {})
     .filter(([, relative]) => !listing.includes(relative.replace(/^\.\//, '')))
     .map(([role, relative]) => `${role}=${relative}`);
   if (missingRoles.length > 0) {
     failures.push(`${label}：归档缺少 bin 角色 ${missingRoles.join('、')}`);
-    continue;
+    return;
   }
 
   checked += 1;
   console.log(`  ✓ ${label}（${(statSync(target).size / 1048576).toFixed(1)} MB，sha256 一致，bin 角色齐全）`);
+};
+
+// 分批并发：既省时间，又不至于同时开太多连接
+for (let index = 0; index < fresh.length; index += CONCURRENCY) {
+  await Promise.all(fresh.slice(index, index + CONCURRENCY).map(checkOne));
 }
 rmSync(work, { recursive: true, force: true });
 

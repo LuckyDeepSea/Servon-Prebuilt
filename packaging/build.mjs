@@ -25,20 +25,15 @@ import {
   readFileSync,
   readdirSync,
   lstatSync,
+  chmodSync,
   realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import {
-  BREW_FORMULA,
-  ROOT,
-  parseArgs,
-  resolveBrewFormula,
-  resolveManifestDir,
-} from './common.mjs';
+import { BREW_FORMULA, ROOT, parseArgs, resolveBrewFormula, resolveManifestDir } from './common.mjs';
 
 const args = parseArgs();
 const MANIFEST_DIR = resolveManifestDir(args);
@@ -92,7 +87,10 @@ const run = (cmd, cmdArgs, opts = {}) => {
     throw new Error(`${cmd} 被信号 ${result.signal} 终止（多半是内存不足 OOM）\n${output}`);
   }
   if (result.status !== 0) {
-    throw new Error(`${cmd} 失败（退出码 ${result.status}），以下为输出末尾 60 行：\n${output}`);
+    // 带上参数（常含被操作的文件路径），否则 "patchelf: open: Permission denied" 看不出是哪个文件
+    throw new Error(
+      `${cmd} ${cmdArgs.join(' ')} 失败（退出码 ${result.status}），以下为输出末尾 60 行：\n${output}`,
+    );
   }
   return result.stdout ?? '';
 };
@@ -100,6 +98,15 @@ const run = (cmd, cmdArgs, opts = {}) => {
 const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 /** 判断两个路径是否指向同一个文件（软链也算），避免把前缀内已有的库再复制一份。 */
+/**
+ * 确保文件属主可写：`cpSync` 会保留源文件的权限位，而系统目录下的库常是只读的
+ * （0444 / 0555），`patchelf` / `install_name_tool` 写它就会报 "Permission denied"。
+ */
+const ensureWritable = (file) => {
+  const mode = statSync(file).mode & 0o777;
+  if ((mode & 0o200) === 0) chmodSync(file, mode | 0o200);
+};
+
 const sameFile = (a, b) => {
   try {
     return realpathSync(a) === realpathSync(b);
@@ -146,6 +153,26 @@ const LIB_ROOTS = [
   '/opt/homebrew/opt/openssl@3/include',
 ];
 
+/**
+ * 从 opensslv.h 的 `OPENSSL_VERSION_MAJOR/MINOR` 宏判断版本是否达到 `needMajor.minor`。
+ * LibreSSL 等没有这两个宏的实现返回 false（保守：不给 QUIC 参数）。
+ */
+const opensslAtLeast = (header, needMajor, needMinor) => {
+  try {
+    const text = readFileSync(header, 'utf8');
+    const part = (key) => {
+      const matched = text.match(new RegExp(`#\\s*define\\s+${key}\\s+(\\d+)`));
+      return matched ? Number(matched[1]) : null;
+    };
+    const major = part('OPENSSL_VERSION_MAJOR');
+    const minor = part('OPENSSL_VERSION_MINOR');
+    if (major === null || minor === null) return false;
+    return major > needMajor || (major === needMajor && minor >= needMinor);
+  } catch {
+    return false;
+  }
+};
+
 const probeLibs = (requiresLibs, build, version) => {
   const vars = {};
   const missing = [];
@@ -172,6 +199,11 @@ const probeLibs = (requiresLibs, build, version) => {
     const hit = roots.find((root) => existsSync(join(root, lib)));
     if (hit) {
       vars[`${name}_prefix`] = hit.replace(/\/include$/, '');
+      // OpenSSL >= 3.2 才有 QUIC API（nginx 的 --with-http_v3_module 依赖它）；
+      // 低版本（如 Ubuntu 22.04 / 24.04 的 3.0.x）不给这个变量，清单据此跳过该参数
+      if (name === 'openssl' && opensslAtLeast(join(hit, lib), 3, 2)) {
+        vars.openssl_quic = '1';
+      }
     } else {
       missing.push(lib);
     }
@@ -289,8 +321,30 @@ if (missingChecksumVars.length > 0) {
   console.warn(`  ⚠ 校验和模板引用了未提供的变量：${missingChecksumVars.join('、')}，跳过源码校验`);
 }
 
+// 候选下载地址：清单声明的所有源依次尝试（与 Servon 端 resolve_urls 一致），
+// 单个镜像抽风时自动换下一个——archive.apache.org 就经常连不上
+// GitHub runner 在境外，国内镜像既慢又可能连不上——流水线不使用 cn 源
+// （应用侧仍然保留，供国内用户使用）
+const allSources = manifest.sources ?? [];
+const usableSources = allSources.filter((item) => item.region !== 'cn');
+if (usableSources.length === 0 && allSources.length > 0) {
+  console.warn('  ⚠ 清单只声明了 cn 源，流水线仍会尝试（GitHub runner 访问国内镜像通常很慢）');
+}
+const sourceUrls = (platform.url.includes('{source}')
+  ? (usableSources.length > 0 ? usableSources : allSources).map((item) =>
+      expand(platform.url, { ...vars, source: item.base ?? '' }),
+    )
+  : [expand(platform.url, vars)]
+).map((url) =>
+  // 路径里的重复斜杠（base 结尾 + 模板开头）统一折叠，避免个别站点对 `//` 返回 404
+  url.replace(/^(https?:\/\/[^/]+)(\/.*)$/, (_, origin, path) => `${origin}${path.replace(/\/{2,}/g, '/')}`),
+);
+if (sourceUrls.length === 0) {
+  throw new Error(`清单 ${service}.toml 没有可用下载源（platforms.${platformKey}.url 引用了 {source} 但未声明 [[sources]]）`);
+}
+
 console.log(`▸ ${service} ${version} · ${platformKey}`);
-console.log(`  源: ${expand(platform.url, { ...vars, source: manifest.sources?.[0]?.base ?? '' })}`);
+console.log(`  源（依次尝试）：${sourceUrls.join('  →  ')}`);
 
 // ---------------------------------------------------------------- 2. 下载 + 校验
 
@@ -299,22 +353,54 @@ const src = join(work, 'src');
 const prefix = join(work, 'prefix');
 mkdirSync(work, { recursive: true });
 
-// 路径里的重复斜杠（base 结尾 + 模板开头）统一折叠，避免个别站点对 `//` 返回 404
-const sourceUrl = expand(platform.url, { ...vars, source: manifest.sources?.[0]?.base ?? '' }).replace(
-  /^(https?:\/\/[^/]+)(\/.*)$/,
-  (_, origin, path) => `${origin}${path.replace(/\/{2,}/g, '/')}`,
-);
-const tarball = join(work, basename(new URL(sourceUrl).pathname));
+const tarball = join(work, basename(new URL(sourceUrls[0]).pathname));
 
 if (!dryRun) {
   console.log('  下载源码…');
-  run('curl', ['-fSL', '--retry', '3', '-o', tarball, sourceUrl]);
+  // 校验和放在换源循环里：镜像返回 200 但内容不对（错误页 / 不同文件）时同样换下一个源
   const expected = platform.sha256 ? expand(platform.sha256, vars) : versionSha;
-  if (expected && !/\{[a-z_]+\}/.test(expected)) {
-    const actual = sha256File(tarball);
-    if (actual.toLowerCase() !== expected.toLowerCase()) {
-      throw new Error(`源码校验失败：期望 ${expected}，实际 ${actual}`);
+  const hasExpected = Boolean(expected) && !/\{[a-z_]+\}/.test(expected);
+
+  let sourceUrl = null;
+  const failures = [];
+  for (const url of sourceUrls) {
+    try {
+      // --connect-timeout：连不上就快速失败换源，不要每次白等两分钟
+      run('curl', [
+        '-fSL',
+        '--connect-timeout',
+        '30',
+        '--max-time',
+        '1800',
+        '--retry',
+        '2',
+        '-o',
+        tarball,
+        url,
+      ]);
+    } catch (error) {
+      failures.push(`${url} → ${error.message.split('\n').filter(Boolean).slice(-1)[0] ?? error.message}`);
+      console.warn(`  ⚠ 下载失败，换下一个源：${url}`);
+      continue;
     }
+    if (hasExpected) {
+      const actual = sha256File(tarball);
+      if (actual.toLowerCase() !== expected.toLowerCase()) {
+        failures.push(
+          `${url} → sha256 不匹配（期望 ${expected.slice(0, 12)}… 实际 ${actual.slice(0, 12)}…）`,
+        );
+        console.warn(`  ⚠ 内容校验失败，换下一个源：${url}`);
+        continue;
+      }
+    }
+    sourceUrl = url;
+    break;
+  }
+  if (!sourceUrl) {
+    throw new Error(`所有下载源均失败：\n  ${failures.join('\n  ')}`);
+  }
+  console.log(`  已从 ${sourceUrl} 下载`);
+  if (hasExpected) {
     console.log('  源码 sha256 校验通过');
   } else {
     console.warn('  ⚠ 清单未提供源码校验和（建议补 checksum_url）');
@@ -462,64 +548,137 @@ if (!dryRun) {
   const libDir = join(prefix, 'lib');
   mkdirSync(libDir, { recursive: true });
 
+  // 处理队列：从前缀里已有的 Mach-O / ELF 起步，**复制进 lib/ 的库也入队**——
+  // 否则它们的传递依赖（libssl → libcrypto）既不会被打包也不会被改写，
+  // 产物在目标机器上就会报 "Library not loaded"。
+  const queue = walk(prefix).filter((file) => !isSymlink(file) && binaryKind(file));
+  const seen = new Set(queue);
+  const copied = new Set();
+  // 被复制进 lib/ 的库的原始路径：解析它的 @loader_path / @rpath 依赖时还要看原始所在目录
+  // （搬进 lib/ 后 @loader_path 变成 prefix/lib，而它的兄弟库其实还在 Homebrew 目录里）
+  const origins = new Map();
+  const enqueue = (file) => {
+    if (!seen.has(file)) {
+      seen.add(file);
+      queue.push(file);
+    }
+  };
+
+  /** 读取 Mach-O 的 LC_RPATH 列表（用于解析 @rpath 依赖）。 */
+  const machORpaths = (bin) =>
+    (spawnSync('otool', ['-l', bin], { encoding: 'utf8' }).stdout ?? '')
+      .split('\n')
+      // `     path /usr/local/opt/icu4c@79/lib (offset 12)` —— 用正则取，路径含空格也不会断
+      .map((line) => line.trim().match(/^path (.+?)\s+\(offset \d+\)$/)?.[1] ?? '')
+      .filter(Boolean);
+
+  /** 读取 Mach-O 的依赖列表（`otool -L`，首行是文件自身）。 */
+  const machODeps = (bin) =>
+    (spawnSync('otool', ['-L', bin], { encoding: 'utf8' }).stdout ?? '')
+      .split('\n')
+      .slice(1)
+      // `\t@rpath/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)`
+      .map((line) => line.trim().match(/^(.+?)\s+\(compatibility version/)?.[1] ?? '')
+      .filter(Boolean);
+
+  /**
+   * 把依赖解析成构建机上的真实文件：
+   * 绝对路径直接用；`@rpath/…` / `@loader_path/…` 按该二进制的 LC_RPATH 逐个尝试
+   * （`@loader_path` 相对二进制所在目录展开）。解析不到就是真缺，必须失败而不是静默跳过。
+   */
+  const resolveDep = (bin, dep) => {
+    if (dep.startsWith('/')) return existsSync(dep) ? dep : null;
+    const name = basename(dep);
+    // 当前目录 + 原始来源目录：被复制的库搬进 lib/ 后，@loader_path / @rpath 仍指向原目录
+    const dirs = [dirname(bin)];
+    const origin = origins.get(bin);
+    if (origin && dirname(origin) !== dirs[0]) dirs.push(dirname(origin));
+    const bases = [];
+    for (const rp of machORpaths(bin)) {
+      if (rp.startsWith('@loader_path')) {
+        for (const dir of dirs) bases.push(join(dir, rp.slice('@loader_path'.length)));
+      } else {
+        bases.push(rp);
+      }
+    }
+    if (dep.startsWith('@loader_path/')) {
+      for (const dir of dirs) bases.unshift(join(dir, dep.slice('@loader_path/'.length)));
+    }
+    if (dep.startsWith('@executable_path/')) {
+      for (const dir of dirs) bases.unshift(join(dir, dep.slice('@executable_path/'.length)));
+    }
+    // 兜底：@rpath 依赖但没有任何 LC_RPATH 时，按所在目录同级找
+    for (const dir of dirs) bases.push(dir);
+    for (const base of bases) {
+      const candidate = join(base, name);
+      if (existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  const missing = [];
+
   if (os === 'darwin') {
     console.log('  收集动态库并改写 install_name…');
-    const binaries = walk(prefix).filter((file) => !isSymlink(file) && binaryKind(file));
-    const copied = new Set();
-    for (const bin of binaries) {
-      const deps = (spawnSync('otool', ['-L', bin], { encoding: 'utf8' }).stdout ?? '')
-        .split('\n')
-        .slice(1)
-        .map((line) => line.trim().split(' ')[0])
-        .filter((dep) => dep && !dep.startsWith('/usr/lib/') && !dep.startsWith('/System/'));
+    while (queue.length > 0) {
+      const bin = queue.shift();
+      ensureWritable(bin);
+      const deps = machODeps(bin).filter(
+        (dep) => !dep.startsWith('/usr/lib/') && !dep.startsWith('/System/'),
+      );
       for (const dep of deps) {
         const name = basename(dep);
         const target = join(libDir, name);
-        if (!existsSync(dep)) {
-          // 静默跳过会产出指向不存在库的包，必须喊出来
-          console.warn(`    ⚠ ${bin.replace(`${prefix}/`, '')} 依赖的库在构建机上不存在：${dep}`);
+        const source = resolveDep(bin, dep);
+        if (!source) {
+          missing.push(`${bin.replace(`${prefix}/`, '')} → ${dep}`);
           continue;
         }
-        // 前缀内部已安装到 lib/ 的库（libpq.dylib 等）不能重复复制
-        if (!copied.has(name) && !sameFile(dep, target)) {
-          cpSync(dep, target);
+        if (!copied.has(name) && !sameFile(source, target)) {
+          // 必须复制**真实文件**：ldd / otool 报的路径常是符号链接（如 libcrypt.so.1），
+          // 默认复制会把链接原样带走（指向构建机绝对路径，用户机器上没有）。
+          // 不能靠 cpSync 的 dereference 选项——Node 26 上它对符号链接会抛
+          // ERR_FS_EISDIR（"cannot copy a directory"），改用 realpathSync 先解链。
+          const real = realpathSync(source);
+          cpSync(real, target);
           copied.add(name);
+          origins.set(target, real);
+          enqueue(target); // 复制进来的库同样要处理它的依赖与 rpath
         }
-        run('install_name_tool', ['-change', dep, `@rpath/${name}`, bin]);
+        if (dep !== `@rpath/${name}`) {
+          run('install_name_tool', ['-change', dep, `@rpath/${name}`, bin]);
+        }
       }
-      const rpaths = (spawnSync('otool', ['-l', bin], { encoding: 'utf8' }).stdout ?? '');
-      if (!rpaths.includes('@loader_path/../lib')) {
-        run('install_name_tool', ['-add_rpath', '@loader_path/../lib', bin]);
+      // rpath 按到 lib/ 的相对路径算：bin/ → @loader_path/../lib，lib/ 下深层目录
+      // （php 扩展在 lib/php/extensions/xxx/）→ @loader_path/../../..，不能再一刀切
+      const rpathRel = relative(dirname(bin), libDir);
+      const wantRpath = rpathRel === '' ? '@loader_path' : `@loader_path/${rpathRel}`;
+      if (!machORpaths(bin).includes(wantRpath)) {
+        run('install_name_tool', ['-add_rpath', wantRpath, bin]);
       }
       // arm64 必须有签名（ad-hoc 即可），否则无法执行
       run('codesign', ['-f', '-s', '-', bin]);
     }
     console.log(`    已打包 ${copied.size} 个动态库`);
 
-    // 重定位后自检：@rpath 指向的库必须都在 lib/ 里
-    for (const bin of binaries) {
-      const refs = (spawnSync('otool', ['-L', bin], { encoding: 'utf8' }).stdout ?? '')
-        .split('\n')
-        .slice(1)
-        .map((line) => line.trim().split(' ')[0])
-        .filter((dep) => dep.startsWith('@rpath/'));
-      const broken = refs.filter((dep) => !existsSync(join(libDir, basename(dep))));
-      if (broken.length > 0) {
-        console.warn(`    ⚠ ${bin.replace(`${prefix}/`, '')} 仍缺库：${broken.join(', ')}`);
+    // 自检：@rpath 指向的库必须都在 lib/ 里
+    for (const bin of [...seen]) {
+      const refs = machODeps(bin).filter((dep) => dep.startsWith('@rpath/'));
+      for (const dep of refs) {
+        if (!existsSync(join(libDir, basename(dep)))) {
+          missing.push(`${bin.replace(`${prefix}/`, '')} → ${dep}（lib/ 里没有）`);
+        }
       }
     }
   } else if (os === 'linux') {
     console.log('  收集动态库并改写 rpath…');
-    const copied = new Set();
-    for (const bin of walk(prefix)) {
-      if (isSymlink(bin) || !binaryKind(bin)) continue;
+    while (queue.length > 0) {
+      const bin = queue.shift();
+      ensureWritable(bin);
       const lddOut = spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '';
-      const notFound = lddOut
-        .split('\n')
-        .filter((line) => line.includes('not found'))
-        .map((line) => line.trim().split(' ')[0]);
-      if (notFound.length > 0) {
-        console.warn(`    ⚠ ${bin.replace(`${prefix}/`, '')} 依赖的库在构建机上找不到：${notFound.join(', ')}`);
+      for (const line of lddOut.split('\n')) {
+        if (!line.includes('not found')) continue;
+        missing.push(`${bin.replace(`${prefix}/`, '')} → ${line.trim().split(' ')[0]}`);
       }
       const deps = lddOut
         .split('\n')
@@ -535,36 +694,44 @@ if (!dryRun) {
         const target = join(libDir, name);
         // 前缀内部已安装到 lib/ 的库（libpq.so.5 等）不能重复复制
         if (!copied.has(name) && existsSync(dep) && !sameFile(dep, target)) {
-          cpSync(dep, target);
+          // 同上：先 realpathSync 再复制，避免把符号链接带进 lib/
+          cpSync(realpathSync(dep), target);
           copied.add(name);
+          enqueue(target);
         }
       }
-      run('patchelf', ['--set-rpath', '$ORIGIN/../lib', bin]);
+      // rpath 按到 lib/ 的相对路径算（嵌套目录如 lib/php/extensions/xxx 也要能回到 lib/）
+      const rpathRel = relative(dirname(bin), libDir);
+      run('patchelf', [
+        '--set-rpath',
+        rpathRel === '' ? '$ORIGIN' : `$ORIGIN/${rpathRel}`,
+        bin,
+      ]);
     }
     console.log(`    已打包 ${copied.size} 个动态库`);
 
-    // 重定位后自检：把 lib/ 加入搜索路径再跑 ldd，仍找不到就是真缺
-    for (const bin of walk(prefix).filter((file) => !isSymlink(file) && binaryKind(file))) {
-      const out = spawnSync('ldd', [bin], {
-        encoding: 'utf8',
-        env: { ...process.env, LD_LIBRARY_PATH: libDir },
-      }).stdout ?? '';
-      const broken = out
-        .split('\n')
-        .filter((line) => line.includes('not found'))
-        .map((line) => line.trim().split(' ')[0]);
-      if (broken.length > 0) {
-        console.warn(`    ⚠ ${bin.replace(`${prefix}/`, '')} 仍缺库：${broken.join(', ')}`);
+    // 自检：不设 LD_LIBRARY_PATH，直接跑 ldd——只靠各对象自己的 rpath 解析，
+    // 这样 rpath 写错（如嵌套目录算错）也能被发现
+    for (const bin of [...seen]) {
+      const out = spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '';
+      for (const line of out.split('\n')) {
+        if (!line.includes('not found')) continue;
+        missing.push(`${bin.replace(`${prefix}/`, '')} → ${line.trim().split(' ')[0]}`);
       }
     }
+  }
+
+  if (missing.length > 0) {
+    // 静默产出缺库的包 = 用户装上跑不起来（dyld "Library not loaded"），必须让构建失败
+    throw new Error(`重定位后仍缺 ${missing.length} 个库：\n  ${[...new Set(missing)].join('\n  ')}`);
   }
 }
 
 // 冒烟检查：产物能否在本机跑起来（只告警不中断——目标机器环境可能不同）
 if (!dryRun) {
   const roles = { ...(manifest.bin ?? {}), ...(platform.bin ?? {}) };
-  for (const [role, relative] of Object.entries(roles)) {
-    const binPath = join(prefix, relative);
+  for (const [role, relPath] of Object.entries(roles)) {
+    const binPath = join(prefix, relPath);
     if (!existsSync(binPath)) continue;
     let output = '';
     for (const flag of ['--version', '-v', '-V']) {
@@ -575,7 +742,7 @@ if (!dryRun) {
     if (output) {
       console.log(`    ✓ ${role}: ${output.split('\n')[0].slice(0, 80)}`);
     } else {
-      console.warn(`    ⚠ ${role}（${relative}）没有输出任何版本信息，可能缺少运行时库`);
+      console.warn(`    ⚠ ${role}（${relPath}）没有输出任何版本信息，可能缺少运行时库`);
     }
   }
 }

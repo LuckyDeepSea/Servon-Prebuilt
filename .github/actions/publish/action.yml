@@ -1,0 +1,61 @@
+name: 发布到 Release
+description: 拉取已发布索引 → 合并 → 上传（先产物后索引）→ 端到端校验。发布 job 与补发 workflow 共用。
+
+inputs:
+  token:
+    description: 用于 gh 的令牌（需要仓库 contents 写权限）
+    required: true
+  base_url:
+    description: 产物下载地址前缀（发布后校验用）
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: 拉取已发布索引（避免覆盖后丢失历史产物）
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        # 首次发布时 release / index.json 还不存在，属正常；其它失败必须暴露，
+        # 否则会静默丢掉历史产物（索引只剩本轮服务）
+        if gh release download prebuilt -p index.json -D existing 2>download.err; then
+          echo "已拉取历史索引"
+        elif grep -qi "not found\|404" download.err; then
+          echo "::notice::尚无已发布索引（首次发布），本次只发布本轮产物"
+        else
+          echo "::error::拉取历史索引失败：$(cat download.err)"
+          exit 1
+        fi
+
+    - name: 合并索引（已发布 + 本次构建）
+      shell: bash
+      run: node packaging/merge-index.mjs
+
+    - name: 发布到 Release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        # 一个产物都没有就不发布：否则会用「只剩本轮」的索引覆盖已发布索引，历史产物全丢
+        shopt -s nullglob
+        FILES=(assets/*/*.tar.gz)
+        if [ ${#FILES[@]} -eq 0 ]; then
+          echo "::warning::没有产物可发布（构建 job 可能全部失败或被取消），已跳过上传以保护已发布索引"
+          exit 1
+        fi
+
+        gh release view prebuilt >/dev/null 2>&1 || gh release create prebuilt --title "Servon 预编译包" --notes "自动构建的免编译安装包与版本索引"
+
+        # 先传产物、最后传索引：中途失败时不会发布一个指向缺失产物的索引（用户会拿到 404）。
+        # 代价是重建同平台产物时，短暂窗口内旧索引的 sha256 与新文件不符——比重建少见得多。
+        gh release upload prebuilt "${FILES[@]}" --clobber
+        gh release upload prebuilt index.json --clobber
+
+    - name: 发布后校验（确保 Servon 真能装上）
+      shell: bash
+      env:
+        BASE_URL: ${{ inputs.base_url }}
+      run: node packaging/verify.mjs

@@ -24,9 +24,21 @@ base = "https://archive.apache.org/dist/httpd"
 region = "global"
 
 [[sources]]
+id = "cdn"
+name = "Apache 官方 CDN（仅当前版本）"
+base = "https://dlcdn.apache.org/httpd"
+region = "global"
+
+[[sources]]
 id = "cn"
 name = "华为云镜像"
 base = "https://mirrors.huaweicloud.com/apache/httpd"
+region = "cn"
+
+[[sources]]
+id = "aliyun"
+name = "阿里云镜像"
+base = "https://mirrors.aliyun.com/apache/httpd"
 region = "cn"
 
 [platforms."macos-aarch64"]

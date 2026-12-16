@@ -1,46 +1,69 @@
 name: 恢复 Homebrew 缓存
-description: 计算 brew 缓存路径并恢复（预热 job 与构建 job 共用）
+description: 按架构恢复 / 写回 brew 缓存（预热 job 与构建 job 共用）
 
 runs:
   using: composite
   steps:
-    - name: 计算缓存路径
-      id: paths
-      shell: bash
-      run: |
-        PREFIX="$(brew --prefix)"
-        if [ "$PREFIX" = "/usr/local" ]; then
-          # Intel：brew 前缀就是 /usr/local，但那里还放着 runner 自带工具（PowerShell 等）。
-          # 整目录缓存会又大又冲突（恢复时 gtar 报 "File exists"），只缓存 brew 自己管理的子目录。
-          PATHS="$PREFIX/Cellar
-        $PREFIX/opt
-        $PREFIX/bin
-        $PREFIX/sbin
-        $PREFIX/lib
-        $PREFIX/include
-        $PREFIX/share
-        $PREFIX/etc
-        $PREFIX/var"
-        else
-          # Apple Silicon：/opt/homebrew 是 brew 独占的，整目录缓存即可
-          PATHS="$PREFIX"
-        fi
-        {
-          echo "paths<<EOF"
-          echo "$PATHS"
-          echo "~/Library/Caches/Homebrew"
-          echo "EOF"
-        } >> "$GITHUB_OUTPUT"
-        echo "缓存路径："
-        echo "$PATHS" | sed 's/^ */  - /'
+    # path 必须是**静态值**：复合 action 的 post 阶段访问不到 `steps.<id>.outputs`，
+    # 动态路径会让保存步骤报 "Input required and not supplied: path" 并静默不写缓存
+    # （表现为 job 成功、但后续 job 全部 Cache not found）。
+    #
+    # key 带 run_id：每次运行存一份新缓存，预热 job 的升级结果能写回并被后续 job / 下一轮继承。
+    # restore-keys 前缀匹配会拿到最新那份；7 天未访问自动清理，仓库上限 10GB。
+    #
+    # 不缓存 `~/Library/Caches/Homebrew`（下载的源码包）：Intel 上 Cellar 本身已有数 GB，
+    # 再加上下载缓存会逼近 10GB 上限导致写不进去；下载只影响升级速度，不影响构建。
+    #
+    # 两个 step 的 key / restore-keys 必须保持一致：path 只能是静态值（见上），
+    # 所以只能按架构各写一份，无法抽成公共片段。
 
-    - name: 恢复缓存
+    - name: 恢复缓存（Apple Silicon）
+      if: runner.arch == 'ARM64'
       uses: actions/cache@v6
       with:
-        path: ${{ steps.paths.outputs.paths }}
-        # key 带 run_id：每次运行存一份新缓存，预热 job 的升级结果能写回并被后续 job / 下一轮继承。
-        # （key 已存在时 actions/cache 不会重新保存，稳定 key 会让升级在每个 job 里重做一遍）
-        # restore-keys 前缀匹配会拿到最新那份；7 天未访问自动清理，仓库上限 10GB。
+        # /opt/homebrew 是 brew 独占目录，整目录缓存即可
+        path: /opt/homebrew
+        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+        restore-keys: |
+          brew-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: 恢复缓存（Intel）
+      if: runner.arch == 'X64'
+      uses: actions/cache@v6
+      with:
+        # Intel 的 brew 前缀是 /usr/local，但那里**混着 runner 自带工具**（PowerShell、
+        # git 等）以及非 brew 文件——整目录缓存会又大又冲突（恢复时 gtar 报 "File exists"），
+        # 还会用旧缓存覆盖掉 runner 镜像里更新的工具。
+        #
+        # 只缓存这三类：
+        #   Cellar  已安装公式的全部文件（体积主体）
+        #   opt     `brew --prefix <公式>` 依赖的符号链接（构建探测全靠它）
+        #   etc     post_install 在前缀目录生成的**真实文件**，缓存里没有就补不回来：
+        #             · ca-certificates → etc/ca-certificates/cert.pem（证书包，缺了 TLS 校验失败）
+        #             · openssl@3 / @4   → etc/openssl@X/cert.pem 链接
+        #           （已逐个核对本轮 40 个公式的 post_install，只有 etc 有真实文件；
+        #             var / share / lib 下的都是指向 Cellar 的符号链接）
+        #
+        # bin / sbin / lib / include / share / var 里几乎都是指向 Cellar 的符号链接，
+        # 由安装后的 `brew link --overwrite` 重建，不进缓存——那里还混着 runner 自带工具，
+        # 缓存它们会又大又冲突（恢复时 gtar 报 "File exists"），还可能覆盖镜像里更新的工具。
+        # （libexec / Frameworks 我们的公式用不到，实测为空。）
+        #
+        # ⚠️ 新增公式时要重新核对：post_install 可能在前缀目录生成**真实文件**，而不只是写 Cellar。
+        # 本轮 40 个公式逐个核对源码，只有 etc 需要缓存：
+        #   ca-certificates → etc/ca-certificates/cert.pem（证书包，缺了 TLS 校验失败）
+        #   openssl@3 / @4  → etc/openssl@X/cert.pem（链接）
+        #   docbook / -xsl  → etc/xml/catalog（xmlcatalog 生成）
+        # 若新公式的 post_install 写了 share / var 等其它目录，缓存就会漏；
+        # 兜底是构建前的头文件探测会失败报错，不会静默产出坏包。
+        # 核对方法：
+        #   curl -s https://raw.githubusercontent.com/Homebrew/homebrew-core/HEAD/Formula/<首字母>/<公式>.rb \
+        #     | sed -n '/post_install_steps do/,/^  end/p'
+        #   brew ruby -e 'f = Formulary.factory("<公式>"); puts f.pkgetc, f.etc'   # 解析实际路径
+        path: |
+          /usr/local/Cellar
+          /usr/local/opt
+          /usr/local/etc
         key: brew-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
         restore-keys: |
           brew-${{ runner.os }}-${{ runner.arch }}-
