@@ -9,6 +9,21 @@ Servon 的免编译安装包流水线：自动检测各服务最新版本 → �
   所以「清单语义」两边完全一致，不需要各写一套
 - 构建说明、产物格式、重定位细节与注意事项见 [`packaging/README.md`](packaging/README.md)
 
+## 与应用仓库的关系
+
+本仓库与 [`Servon`](https://github.com/LuckyDeepSea/Servon)（应用本体）是**同一个项目的两个仓库**，
+同属一个审计与整改范围：
+
+| 项 | 路径 |
+| --- | --- |
+| 本仓库 | `/Users/deepsea/Dev/Rust/Servon-Prebuilt` |
+| 应用仓库 | `/Users/deepsea/Dev/Rust/Servon`（本仓库的同级目录） |
+| 清单唯一源 | 应用仓库 `src-tauri/src/manifest/builtin/*.toml` → 本仓库 `packaging/manifests/`（同步快照） |
+
+- 构建 / 重定位 / 依赖闭包 / 发布逻辑的问题在**本仓库**修；
+- 清单语义（`?if:` 条件参数、`requires_libs`、`openssl_quic` 探测）两侧必须一致，改一侧要同步另一侧；
+- 改了产物格式或依赖处理，需要说明「哪些平台要 `force` 重建」。
+
 ## 在 Servon 里使用
 
 设置 → 自定义版本源（JSON 索引）→ 填

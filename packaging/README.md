@@ -5,7 +5,9 @@
 
 ## 仓库形态
 
-本仓库就是**独立的预编译仓库**：只有构建脚本、清单快照与 workflow，**不含 Servon 应用源码**。
+本仓库是**同一个项目的第二个仓库**（另一个是应用仓库 `Servon`，本地路径
+`/Users/deepsea/Dev/Rust/Servon`，与本仓库同级）：只有构建脚本、清单快照与 workflow，
+**不含应用源码**。两者同属一个审计 / 整改范围。
 
 清单目录解析顺序：`--manifests` / `SERVON_MANIFESTS` → `packaging/manifests` → `src-tauri/src/manifest/builtin`。
 
