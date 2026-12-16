@@ -47,10 +47,21 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch arm64 --dry-r
 
 # 真跑（下载 → 校验 → 构建 → 打包依赖库 → 签名 → 打包 → 写索引）
 node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
-  --base-url https://github.com/<org>/servon-prebuilt/releases/download/v1
+  --base-url https://github.com/<org>/servon-prebuilt/releases/download/prebuilt
 ```
 
-参数：`--service` `--version` `--os darwin|linux|win32` `--arch arm64|x64` `--out` `--base-url` `--dry-run`。
+参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `--service` / `--version` | 必填：服务 id 与版本号 |
+| `--os` / `--arch` | `darwin` / `linux` / `win32`，`arm64` / `x64` |
+| `--plan <文件>` | plan 产出的 JSON（提供模板变量与源码校验和），CI 必传 |
+| `--manifests <目录>` | 清单快照目录（默认 `packaging/manifests`） |
+| `--out <目录>` | 产物目录（默认 `packaging/dist`） |
+| `--base-url <前缀>` | **非 dry-run 必填**：写进索引的下载地址前缀 |
+| `--var k=v` | 追加/覆盖模板变量 |
+| `--dry-run` | 只打印计划，不下载 / 不构建 / 不建目录 |
 
 ## 自动检测最新版本（`plan.mjs`）
 
@@ -109,7 +120,10 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 
 1. **索引可匿名下载**——仓库是私有的话 Servon 拉不到，这里会直接暴露；
 2. **sha256 与索引一致**——防上传损坏 / 覆盖错位；
-3. **归档内包含清单声明的每个 bin 角色**——防角色路径错导致「装完找不到可执行文件」。
+3. **归档内包含清单声明的每个 bin 角色**——防角色路径错导致「装完找不到可执行文件」；
+4. **依赖自足**（解开归档静态检查）——Linux 跑 `ldd` 不应有 `not found`；
+   macOS 的 `otool -L` 依赖必须能在包内 `lib/` 或系统库找到，且 **LC_RPATH 只允许 `@loader_path`**
+   （残留 `/opt/homebrew/...` 绝对 rpath 会让用户机上的同名旧库抢先加载）。
 
 任何一项不过，publish job 失败（产物已上传，但会收到失败通知）。
 
@@ -120,7 +134,8 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 1. **冒烟检查**：对每个 bin 角色跑 `--version` / `-v` / `-V`（只告警，不中断）；
 2. **重定位自检**：macOS 校验 `@rpath/` 指向的库都在 `lib/`；Linux **不设** `LD_LIBRARY_PATH` 直接跑 `ldd`，
    只认各对象自己的 rpath——这样 rpath 算错也会暴露；
-3. **缺库即失败**：重定位后自检仍有缺失就抛错，**不让构建通过**（否则会发布一个装上跑不起来的包）。
+3. **缺库即失败**：重定位后自检仍有缺失就抛错，**不让构建通过**（否则会发布一个装上跑不起来的包）；
+   自检同时检查每个对象**没有残留非 `@loader_path` 的 LC_RPATH**。
 
 ## 平台覆盖（`overrides.json`）
 
@@ -193,6 +208,9 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
      `Permission denied` → 写之前先补属主可写；
    - rpath 按到 `lib/` 的**相对路径**计算：`bin/php` 是 `../lib`，`lib/php/extensions/xxx/*.so` 是 `../../..`。
      写成固定 `@loader_path/../lib` 会让扩展找不到已打包的依赖库；
+   - **删掉构建机的绝对 LC_RPATH**（`install_name_tool -delete_rpath`），再加 `@loader_path/...`：
+     `dyld` 按 rpath 顺序搜索，残留的 Homebrew 路径会排在随包 `lib/` 之前；
+   - 同名库（同 basename）来自不同目录时**直接报错**，不静默取其中一份（会 ABI 不匹配）；
    - macOS 每条处理完立即 **`codesign -f -s -`**（arm64 必须有签名才能执行）；Linux 用 `patchelf --set-rpath`；
    - Windows 不构建（各服务均为官方预编译或清单未声明），无需重定位；
 5. **打包**：统一 `tar.gz` + sha256（bsdtar 在 macOS / Linux 上都自带，解压 zip 也用它）；

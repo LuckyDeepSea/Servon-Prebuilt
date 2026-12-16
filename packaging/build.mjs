@@ -46,7 +46,13 @@ const os = args.os ?? process.platform; // darwin | linux | win32
 const arch = args.arch ?? process.arch; // arm64 | x64
 const outDir = resolve(args.out ?? join(ROOT, 'packaging/dist'));
 const dryRun = Boolean(args['dry-run']);
-const baseUrl = args['base-url'] ?? 'https://example.invalid/servon-prebuilt';
+// base-url 必填：缺省值会让索引里全是死链。dry-run 不写索引，允许省略。
+const baseUrl =
+  args['base-url'] ??
+  (dryRun ? 'https://example.invalid/servon-prebuilt' : '');
+if (!dryRun && !baseUrl) {
+  throw new Error('必须提供 --base-url（产物下载地址前缀，会写进 index.json）');
+}
 
 if (!service || !version) {
   console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux|win32] [--arch arm64|x64] [--out dist] [--base-url https://...] [--dry-run]');
@@ -80,7 +86,12 @@ const run = (cmd, cmdArgs, opts = {}) => {
   const output = [tail(result.stdout), tail(result.stderr)].filter((part) => part.trim()).join('\n');
 
   if (result.error) {
-    // ENOBUFS（输出超限）/ 被信号终止（常见于 OOM）
+    // ENOBUFS（输出超限）/ 超时（ETIMEDOUT）/ 被信号终止（常见于 OOM）
+    if (result.error.code === 'ETIMEDOUT') {
+      throw new Error(
+        `${cmd} ${cmdArgs.join(' ')} 超时（${Math.round((opts.timeout ?? 0) / 1000)}s）——检查清单的 timeout_secs 是否偏小\n${output}`,
+      );
+    }
     throw new Error(`${cmd} 未能正常结束：${result.error.code ?? result.error.message}\n${output}`);
   }
   if (result.signal) {
@@ -351,7 +362,7 @@ console.log(`  源（依次尝试）：${sourceUrls.join('  →  ')}`);
 const work = join(outDir, '.work', `${service}-${version}-${platformKey}`);
 const src = join(work, 'src');
 const prefix = join(work, 'prefix');
-mkdirSync(work, { recursive: true });
+if (!dryRun) mkdirSync(work, { recursive: true });
 
 const tarball = join(work, basename(new URL(sourceUrls[0]).pathname));
 
@@ -483,7 +494,13 @@ for (const step of manifest.build.steps) {
   const cwd = step.cwd ? expand(step.cwd, buildVars) : src;
   console.log(`    · ${step.label ?? program}`);
   try {
-    run(program, stepArgs, { cwd, env: { ...process.env, ...(step.env ?? {}) } });
+    // 清单声明的 timeout_secs 必须真正生效：否则某步卡死会一直占着 runner
+    // 直到 job 级 timeout-minutes 被杀，日志里看不出是哪一步
+    run(program, stepArgs, {
+      cwd,
+      env: { ...process.env, ...(step.env ?? {}) },
+      ...(step.timeout_secs ? { timeout: step.timeout_secs * 1000 } : {}),
+    });
   } catch (error) {
     // 清单可声明某步失败不中断（如可选步骤）
     if (step.ignore_exit_code) {
@@ -553,7 +570,8 @@ if (!dryRun) {
   // 产物在目标机器上就会报 "Library not loaded"。
   const queue = walk(prefix).filter((file) => !isSymlink(file) && binaryKind(file));
   const seen = new Set(queue);
-  const copied = new Set();
+  // basename -> 真实来源路径：同名但来自不同目录的库不能静默合并（会 ABI 不匹配）
+  const copied = new Map();
   // 被复制进 lib/ 的库的原始路径：解析它的 @loader_path / @rpath 依赖时还要看原始所在目录
   // （搬进 lib/ 后 @loader_path 变成 prefix/lib，而它的兄弟库其实还在 Homebrew 目录里）
   const origins = new Map();
@@ -601,11 +619,14 @@ if (!dryRun) {
         bases.push(rp);
       }
     }
+    // 已复制的 lib/ 副本优先（dirs[0] 是当前目录）；origin 只作补充
     if (dep.startsWith('@loader_path/')) {
-      for (const dir of dirs) bases.unshift(join(dir, dep.slice('@loader_path/'.length)));
+      const rel = dep.slice('@loader_path/'.length);
+      bases.unshift(...dirs.map((dir) => join(dir, rel)));
     }
     if (dep.startsWith('@executable_path/')) {
-      for (const dir of dirs) bases.unshift(join(dir, dep.slice('@executable_path/'.length)));
+      const rel = dep.slice('@executable_path/'.length);
+      bases.unshift(...dirs.map((dir) => join(dir, rel)));
     }
     // 兜底：@rpath 依赖但没有任何 LC_RPATH 时，按所在目录同级找
     for (const dir of dirs) bases.push(dir);
@@ -623,8 +644,12 @@ if (!dryRun) {
     while (queue.length > 0) {
       const bin = queue.shift();
       ensureWritable(bin);
+      // 与应用侧 core/libs.rs 的排除表保持一致（/Library/Apple/ 是系统库，不该打进包）
       const deps = machODeps(bin).filter(
-        (dep) => !dep.startsWith('/usr/lib/') && !dep.startsWith('/System/'),
+        (dep) =>
+          !dep.startsWith('/usr/lib/') &&
+          !dep.startsWith('/System/') &&
+          !dep.startsWith('/Library/Apple/'),
       );
       for (const dep of deps) {
         const name = basename(dep);
@@ -634,14 +659,21 @@ if (!dryRun) {
           missing.push(`${bin.replace(`${prefix}/`, '')} → ${dep}`);
           continue;
         }
-        if (!copied.has(name) && !sameFile(source, target)) {
+        const known = copied.get(name);
+        if (known !== undefined && known !== realpathSync(source)) {
+          throw new Error(
+            `同名库来源冲突：${name}\n  已打包：${known}\n  又遇到：${realpathSync(source)}\n` +
+              '同一 basename 来自不同目录会在目标机上加载到错误版本，请显式处理后再构建',
+          );
+        }
+        if (known === undefined && !sameFile(source, target)) {
           // 必须复制**真实文件**：ldd / otool 报的路径常是符号链接（如 libcrypt.so.1），
           // 默认复制会把链接原样带走（指向构建机绝对路径，用户机器上没有）。
           // 不能靠 cpSync 的 dereference 选项——Node 26 上它对符号链接会抛
           // ERR_FS_EISDIR（"cannot copy a directory"），改用 realpathSync 先解链。
           const real = realpathSync(source);
           cpSync(real, target);
-          copied.add(name);
+          copied.set(name, real);
           origins.set(target, real);
           enqueue(target); // 复制进来的库同样要处理它的依赖与 rpath
         }
@@ -653,6 +685,14 @@ if (!dryRun) {
       // （php 扩展在 lib/php/extensions/xxx/）→ @loader_path/../../..，不能再一刀切
       const rpathRel = relative(dirname(bin), libDir);
       const wantRpath = rpathRel === '' ? '@loader_path' : `@loader_path/${rpathRel}`;
+      // 先删掉所有非 @loader_path 的 LC_RPATH（构建机的 Homebrew 绝对路径）。
+      // dyld 按 LC_RPATH 顺序搜索，残留的 /opt/homebrew/lib 会排在随包 lib/ 之前，
+      // 用户机上若装了同名旧库就会加载到错误版本——自检（只查 basename 是否在 lib/）发现不了。
+      for (const rp of machORpaths(bin)) {
+        if (!rp.startsWith('@loader_path')) {
+          run('install_name_tool', ['-delete_rpath', rp, bin]);
+        }
+      }
       if (!machORpaths(bin).includes(wantRpath)) {
         run('install_name_tool', ['-add_rpath', wantRpath, bin]);
       }
@@ -661,12 +701,17 @@ if (!dryRun) {
     }
     console.log(`    已打包 ${copied.size} 个动态库`);
 
-    // 自检：@rpath 指向的库必须都在 lib/ 里
+    // 自检：① @rpath 指向的库必须都在 lib/ 里；② LC_RPATH 只允许 @loader_path 前缀
     for (const bin of [...seen]) {
       const refs = machODeps(bin).filter((dep) => dep.startsWith('@rpath/'));
       for (const dep of refs) {
         if (!existsSync(join(libDir, basename(dep)))) {
           missing.push(`${bin.replace(`${prefix}/`, '')} → ${dep}（lib/ 里没有）`);
+        }
+      }
+      for (const rp of machORpaths(bin)) {
+        if (!rp.startsWith('@loader_path')) {
+          missing.push(`${bin.replace(`${prefix}/`, '')} → LC_RPATH ${rp}（应被删掉）`);
         }
       }
     }
@@ -693,10 +738,17 @@ if (!dryRun) {
         const name = basename(dep);
         const target = join(libDir, name);
         // 前缀内部已安装到 lib/ 的库（libpq.so.5 等）不能重复复制
-        if (!copied.has(name) && existsSync(dep) && !sameFile(dep, target)) {
+        const knownLinux = copied.get(name);
+        if (knownLinux !== undefined && knownLinux !== realpathSync(dep)) {
+          throw new Error(
+            `同名库来源冲突：${name}\n  已打包：${knownLinux}\n  又遇到：${realpathSync(dep)}`,
+          );
+        }
+        if (knownLinux === undefined && existsSync(dep) && !sameFile(dep, target)) {
           // 同上：先 realpathSync 再复制，避免把符号链接带进 lib/
-          cpSync(realpathSync(dep), target);
-          copied.add(name);
+          const real = realpathSync(dep);
+          cpSync(real, target);
+          copied.set(name, real);
           enqueue(target);
         }
       }
@@ -751,7 +803,7 @@ if (!dryRun) {
 
 const artifactName = `${service}-${version}-${PLATFORM.os}-${ARCH}.${PLATFORM.archive}`;
 const artifactPath = join(outDir, artifactName);
-mkdirSync(outDir, { recursive: true });
+if (!dryRun) mkdirSync(outDir, { recursive: true });
 
 if (!dryRun) {
   console.log('  打包…');

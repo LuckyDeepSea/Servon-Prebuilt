@@ -1,5 +1,9 @@
 name: 预编译包构建
 
+# 最小权限：普通 job 只读，发布 job 单独提权到 contents: write
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -109,13 +113,17 @@ jobs:
           MACOS_ARM64_RUNNER: ${{ github.event.inputs.macos_arm64_runner || 'macos-26' }}
           LINUX_X64_RUNNER: ${{ github.event.inputs.linux_x64_runner || 'ubuntu-latest' }}
           LINUX_ARM_RUNNER: ${{ github.event.inputs.linux_arm_runner || 'ubuntu-26.04-arm' }}
+          # 输入一律经 env 传入：直接插进 `run: |` 的 `${{ }}` 会在 shell 解析**之前**展开，
+          # 值里的 `"` 能闭合引号并注入 `$( )`——数组只防分词，防不住这个。
+          IN_LIMIT: ${{ github.event.inputs.limit || '2' }}
+          IN_SERVICES: ${{ github.event.inputs.services }}
+          IN_FORCE: ${{ github.event.inputs.force }}
         run: |
-          # 用数组传参：避免输入值被分词或注入
-          ARGS=(--limit "${{ github.event.inputs.limit || '2' }}")
-          if [ -n "${{ github.event.inputs.services }}" ]; then
-            ARGS+=(--services "${{ github.event.inputs.services }}")
+          ARGS=(--limit "$IN_LIMIT")
+          if [ -n "$IN_SERVICES" ]; then
+            ARGS+=(--services "$IN_SERVICES")
           fi
-          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+          if [ "$IN_FORCE" = "true" ]; then
             ARGS+=(--force-build all)
           fi
           # 注意：本步骤在 packaging/ 下运行，而上面的索引下载在仓库根，必须用绝对路径
@@ -199,7 +207,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix_macos_arm64) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     env:
       # 只保留不影响「依赖新鲜度」的开关（不关自动更新）
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -230,7 +238,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix_macos_x64) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     env:
       # 只保留不影响「依赖新鲜度」的开关（不关自动更新）
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -260,7 +268,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix_other) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: 检出代码
         uses: actions/checkout@v7

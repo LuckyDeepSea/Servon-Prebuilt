@@ -20,13 +20,18 @@ runs:
       run: |
         # 首次发布时 release / index.json 还不存在，属正常；其它失败必须暴露，
         # 否则会静默丢掉历史产物（索引只剩本轮服务）
-        if gh release download prebuilt -p index.json -D existing 2>download.err; then
-          echo "已拉取历史索引"
-        elif grep -qi "not found\|404" download.err; then
-          echo "::notice::尚无已发布索引（首次发布），本次只发布本轮产物"
+        # 区分「Release 不存在」（首次发布，正常）与「Release 存在但 index.json 缺失」
+        # （上传中断 / 被误删）——后者若按首次发布继续，会用「只剩本轮」的索引
+        # 覆盖历史，丢掉其它平台的全部条目。
+        if gh release view prebuilt >/dev/null 2>&1; then
+          if gh release download prebuilt -p index.json -D existing 2>download.err; then
+            echo "已拉取历史索引"
+          else
+            echo "::error::Release 存在但 index.json 拉取失败：$(cat download.err)"
+            exit 1
+          fi
         else
-          echo "::error::拉取历史索引失败：$(cat download.err)"
-          exit 1
+          echo "::notice::尚无 prebuilt Release（首次发布），本次只发布本轮产物"
         fi
 
     - name: 合并索引（已发布 + 本次构建）

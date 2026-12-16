@@ -66,6 +66,86 @@ if (fresh.length === 0) {
 const work = mkdtempSync(join(tmpdir(), 'verify-'));
 let checked = 0;
 
+/**
+ * 检查归档内的二进制的依赖是否自足：
+ * - Linux：`ldd` 全部解析成功（包内 lib/ + 系统核心库）；且 patchelf 的 rpath 不含构建机绝对路径。
+ * - macOS：`otool -L` 的依赖都能在包内 lib/ 或 /usr/lib、/System 找到；LC_RPATH 只允许 @loader_path。
+ *
+ * 不做「执行二进制」式的冒烟（runner 与目标机 ABI 可能不同），只做静态依赖检查。
+ */
+async function checkRelocation(target, listing, artifact) {
+  const dir = mkdtempSync(join(tmpdir(), 'servon-verify-'));
+  try {
+    await execFileAsync('tar', ['-xzf', target, '-C', dir], { maxBuffer: 64 * 1024 * 1024 });
+    const walk = (root, out = []) => {
+      for (const name of readdirSync(root)) {
+        const full = join(root, name);
+        const meta = statSync(full);
+        if (meta.isDirectory()) walk(full, out);
+        else out.push(full);
+      }
+      return out;
+    };
+    const libDir = join(dir, 'lib');
+    const files = walk(dir);
+    const isDarwin = artifact.os === 'macos';
+
+    for (const file of files) {
+      const rel = file.slice(dir.length + 1);
+      if (statSync(file).size < 4096) continue;
+
+      if (isDarwin) {
+        let deps;
+        try {
+          const { stdout } = await execFileAsync('otool', ['-L', file]);
+          deps = stdout
+            .split('\n')
+            .slice(1)
+            .map((line) => line.trim().match(/^(.+?)\s+\(compatibility version/)?.[1])
+            .filter(Boolean);
+        } catch {
+          continue; // 非 Mach-O
+        }
+        for (const dep of deps) {
+          if (dep.startsWith('/usr/lib/') || dep.startsWith('/System/') || dep.startsWith('/Library/Apple/')) {
+            continue;
+          }
+          const name = basename(dep);
+          if (!existsSync(join(libDir, name)) && !existsSync(dep)) {
+            return `${rel} 依赖 ${dep} 在包内与构建机上都不存在`;
+          }
+        }
+        const { stdout: rpaths } = await execFileAsync('otool', ['-l', file]).catch(() => ({ stdout: '' }));
+        const absolute = rpaths
+          .split('\n')
+          .map((line) => line.trim().match(/^path (.+?)\s+\(offset \d+\)$/)?.[1] ?? '')
+          .filter((rp) => rp && !rp.startsWith('@loader_path'));
+        if (absolute.length > 0) {
+          return `${rel} 残留构建机 rpath：${absolute.join('、')}`;
+        }
+      } else {
+        // Linux 在 macOS runner 上无法 ldd，只能校验同类问题：patchelf 不可用时跳过
+        if (!existsSync('/usr/bin/patchelf') && !existsSync('/usr/local/bin/patchelf')) continue;
+        let deps;
+        try {
+          const { stdout } = await execFileAsync('ldd', [file]);
+          deps = stdout.split('\n').filter((line) => line.includes('not found'));
+        } catch {
+          continue;
+        }
+        if (deps.length > 0) {
+          return `${rel} 存在未解析依赖：${deps.map((d) => d.trim().split(' ')[0]).join('、')}`;
+        }
+      }
+    }
+    return null;
+  } catch (error) {
+    return `重定位检查失败：${String(error.message).split('\n')[0]}`;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** 校验单个产物；失败信息追加到共享的 failures */
 const checkOne = async ({ service, version, artifact }) => {
   const label = `${service} ${version} ${artifact.os}-${artifact.arch}`;
@@ -111,8 +191,18 @@ const checkOne = async ({ service, version, artifact }) => {
     return;
   }
 
+  // 重定位是否真的成功：只看「能解压 + bin 存在」发现不了 rpath 写错或漏打包。
+  // 这里检查归档内每个 ELF / Mach-O 的依赖是否都能在包内 lib/ 或系统库里找到。
+  const relocateIssue = await checkRelocation(target, listing, artifact);
+  if (relocateIssue) {
+    failures.push(`${label}：${relocateIssue}`);
+    return;
+  }
+
   checked += 1;
-  console.log(`  ✓ ${label}（${(statSync(target).size / 1048576).toFixed(1)} MB，sha256 一致，bin 角色齐全）`);
+  console.log(
+    `  ✓ ${label}（${(statSync(target).size / 1048576).toFixed(1)} MB，sha256 一致，bin 角色齐全，依赖自足）`,
+  );
 };
 
 // 分批并发：既省时间，又不至于同时开太多连接

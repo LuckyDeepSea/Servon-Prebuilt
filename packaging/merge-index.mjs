@@ -53,7 +53,9 @@ if (existsSync(assetsDir)) {
           ...(hit.artifacts ?? []).filter((artifact) => !keys.has(`${artifact.os}-${artifact.arch}`)),
           ...incoming,
         ];
-        if (entry.status) hit.status = entry.status;
+        // 只在非默认状态时覆盖：本轮新版本一律写 `stable`，
+        // 无条件覆盖会把历史 `latest` 降级成 `stable`
+        if (entry.status && entry.status !== 'stable') hit.status = entry.status;
         artifactCount += incoming.length;
       }
     }
