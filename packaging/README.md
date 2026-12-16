@@ -12,9 +12,13 @@
 清单有变动时，从应用仓库同步快照：
 
 ```bash
-node packaging/sync-manifests.mjs --from /Users/deepsea/Dev/Rust/Servon/src-tauri/src/manifest/builtin
+# 在预构建仓库根目录执行；--from 指向应用仓库的清单目录（默认可自动找到同级签出）
+node packaging/sync-manifests.mjs --from <应用仓库>/src-tauri/src/manifest/builtin
 git commit -am "chore: 同步清单快照"
 ```
+
+> 清单是**唯一源**：新增 / 修改清单字段（含 `?if:` 条件参数、`build.requires_libs`）都应先改应用仓库，
+> 再同步到这里。同步后可用 `diff -r packaging/manifests <应用仓库>/src-tauri/src/manifest/builtin` 校验一致。
 
 ## 产物
 
@@ -111,9 +115,10 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 
 构建完成后依次做三件事，任何异常都会在日志里喊出来：
 
-1. **冒烟检查**：对每个 bin 角色跑 `--version` / `-v` / `-V`；
-2. **重定位自检**：macOS 校验 `@rpath/` 指向的库都在 `lib/`；Linux 把 `lib/` 加进 `LD_LIBRARY_PATH` 再跑 `ldd`；
-3. **缺失依赖告警**：构建机上就不存在的库不再静默跳过。
+1. **冒烟检查**：对每个 bin 角色跑 `--version` / `-v` / `-V`（只告警，不中断）；
+2. **重定位自检**：macOS 校验 `@rpath/` 指向的库都在 `lib/`；Linux **不设** `LD_LIBRARY_PATH` 直接跑 `ldd`，
+   只认各对象自己的 rpath——这样 rpath 算错也会暴露；
+3. **缺库即失败**：重定位后自检仍有缺失就抛错，**不让构建通过**（否则会发布一个装上跑不起来的包）。
 
 ## 平台覆盖（`overrides.json`）
 
@@ -153,21 +158,40 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 
 ## GitHub Actions 输入
 
-`services`、`limit`、`macos_x64_runner`、`macos_arm64_runner`、`linux_x64_runner`、`linux_arm_runner`。
+| 输入 | 类型 | 说明 |
+| --- | --- | --- |
+| `services` | string | 构建范围（逗号分隔；留空 = 全部）。已发布的版本默认跳过 |
+| `limit` | string | 每个服务构建最近几个版本（默认 2） |
+| `force` | boolean | 忽略已发布索引、把本轮选中的服务全部重编（见「强制重建」） |
+| `macos_x64_runner` / `macos_arm64_runner` | choice | runner 标签 |
+| `linux_x64_runner` / `linux_arm_runner` | choice | runner 标签 |
+
 **注意**：无效的 runner 标签不会报错，job 会一直排队不分配。
 
 ## 流水线做了什么
 
-1. **读内置清单**：`src-tauri/src/manifest/builtin/<id>.toml` 的 `platforms`（源码 URL）与 `build.steps`；
+1. **读清单快照**：`packaging/manifests/<id>.toml`（应用仓库 `src-tauri/src/manifest/builtin/` 的同步副本，
+   见「仓库形态」）的 `platforms`（源码 URL）与 `build.steps`；
 2. **下载 + 校验**：依次尝试清单声明的**所有源**（跳过 `region = "cn"` 的国内镜像——
    GitHub runner 在境外，国内镜像既慢又可能连不上），单个源失败自动换下一个；
    `curl` 加 30s 连接超时，避免连不上时白等数分钟。校验和也在换源循环里：
    镜像返回 200 但内容不对（错误页 / 不同文件）时同样换源。清单没有 `sha256` /
    `checksum_url` 时会告警；
 3. **构建**：按 `build.steps` 执行（`{src}` / `{prefix}` / 版本变量自动展开），装到哨兵前缀；
-4. **可重定位**（关键）：
-   - macOS：`otool -L` 找出非系统动态库 → 复制到 `lib/` → `install_name_tool -change` 改成 `@rpath/<name>` → 补 `@loader_path/../lib` → **`codesign -f -s -`**（arm64 必须有签名才能执行）；
-   - Linux：`ldd` 找非系统 `.so` → 复制到 `lib/` → `patchelf --set-rpath '$ORIGIN/../lib'`；
+4. **可重定位**（关键，也是最容易出错的一步）：
+   - 用一个**队列**处理依赖闭包：从前缀里的可执行文件 / 库起步，复制进 `lib/` 的库**同样入队**，
+     继续处理它自己的依赖（否则 `libssl → libcrypto` 这类传递依赖既不会打包也不会改写）；
+   - 解析 `@rpath/…` / `@loader_path/…` / `@executable_path/…`：按该二进制的 `LC_RPATH` 逐个尝试，
+     并且**同时看当前目录与原始来源目录**——库被搬进 `lib/` 后 `@loader_path` 已指向 `lib/`，
+     而它的兄弟库仍在 Homebrew 原目录里（如 `libicui18n → @loader_path/libicuuc.79.dylib`）；
+   - 复制前先 `realpathSync` 解链：`ldd` / `otool` 报的路径常是符号链接，直接 `cpSync` 会把链接原样带走
+     （指向构建机绝对路径，用户机器上不存在）。不要用 `cpSync` 的 `dereference: true`——Node 26 上它对
+     符号链接会抛 `ERR_FS_EISDIR`；
+   - 复制会保留权限位，系统目录下的库可能是 `0444`，`install_name_tool` / `patchelf` 写它会
+     `Permission denied` → 写之前先补属主可写；
+   - rpath 按到 `lib/` 的**相对路径**计算：`bin/php` 是 `../lib`，`lib/php/extensions/xxx/*.so` 是 `../../..`。
+     写成固定 `@loader_path/../lib` 会让扩展找不到已打包的依赖库；
+   - macOS 每条处理完立即 **`codesign -f -s -`**（arm64 必须有签名才能执行）；Linux 用 `patchelf --set-rpath`；
    - Windows 不构建（各服务均为官方预编译或清单未声明），无需重定位；
 5. **打包**：统一 `tar.gz` + sha256（bsdtar 在 macOS / Linux 上都自带，解压 zip 也用它）；
 6. **写索引**：每个构建 job 写自己的 `dist/index.json`，随产物一起上传为 artifact；

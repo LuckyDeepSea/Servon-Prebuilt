@@ -4,6 +4,42 @@ Servon 的免编译安装包流水线：自动检测各服务最新版本 → �
 并产出 Servon「自定义版本源（JSON 索引）」可直接消费的 `index.json`。
 
 - 构建平台：macOS x64 / arm64、Linux x64 / arm64（Windows 各服务均为官方预编译或清单未声明，不构建）
-- 构建说明、产物格式与注意事项见 [`packaging/README.md`](packaging/README.md)
-- 在 Servon 里使用：设置 → 自定义版本源（JSON 索引）→ 填
-  `https://github.com/<账号>/<仓库>/releases/download/prebuilt/index.json` → 刷新版本源
+- **与应用仓库的关系**：应用侧 `src-tauri/src/manifest/builtin/*.toml` 是唯一清单源，本仓库用
+  `packaging/sync-manifests.mjs` 同步快照到 `packaging/manifests/`；构建脚本读的是快照，
+  所以「清单语义」两边完全一致，不需要各写一套
+- 构建说明、产物格式、重定位细节与注意事项见 [`packaging/README.md`](packaging/README.md)
+
+## 在 Servon 里使用
+
+设置 → 自定义版本源（JSON 索引）→ 填
+
+```text
+https://github.com/LuckyDeepSea/Servon-Prebuilt/releases/download/prebuilt/index.json
+```
+
+→ 刷新版本源。之后这些服务的版本行会多出「免编译」能力，安装对话框里可选免编译（直接用本仓库产物）
+或源码编译（本地下载源码构建）。
+
+## Release 形态
+
+只有**一个** Release，tag 固定为 `prebuilt`：
+
+- 资产按 `<service>-<version>-<os>-<arch>.tar.gz` 命名，重建同一平台版本时**覆盖同名资产**
+  （`gh release upload --clobber`）；
+- `index.json` 同样被覆盖：合并后的索引才是 Servon 看到的内容；
+- 旧版本资产不会自动清理，体积会随版本累积。
+
+## 本地运行
+
+```bash
+cd packaging && npm ci
+node plan.mjs --limit 2                    # 计划（读已发布索引跳过已构建的平台）
+node build.mjs --service redis --version 8.12.2 --os darwin --arch arm64 --dry-run
+```
+
+完整参数、产物布局与 CI 矩阵见 [`packaging/README.md`](packaging/README.md)。
+
+## 历史包袱
+
+本仓库的提交历史在早期调试阶段被压缩过一次（多次 `--amend --force`）；从 2026-12-16 起改为
+「一次改动一个新提交 + 普通 push」，不再强推。
