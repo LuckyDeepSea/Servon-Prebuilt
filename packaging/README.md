@@ -73,8 +73,9 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | `json`（JSON 接口 + 正则） | php（php.net releases） |
 | `github`（Releases，兜底 tags） | memcached |
 
-已实测（`node plan.mjs --lines 1 --per-line 1`）：apache 2.4.72、nginx 1.31.11、php 8.6.0、postgresql 19.0、
-redis 8.12.2、ruby 4.0.10、memcached 1.6.47 —— 7 个需要源码构建的服务全部能自动发现。
+已实测（`node plan.mjs --lines 1 --per-line 1`）：7 个需要源码构建的服务
+（apache / nginx / php / postgresql / redis / ruby / memcached）均能自动发现版本；
+具体版本号随上游持续更新，不在文档中写死。
 
 规划时会跳过**已产出全平台包**的版本（读 `dist/index.json`），避免重复构建。
 

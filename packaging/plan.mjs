@@ -29,18 +29,20 @@ if (!Number.isInteger(perLine) || perLine < 1) {
   console.error(`  --per-line 必须是正整数（收到：${args['per-line']}）`);
   process.exit(1);
 }
+// 清单只读取一次，后续服务过滤、规划与矩阵生成共用同一份解析结果
+const manifests = new Map();
+for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.toml'))) {
+  const manifest = parseToml(readFileSync(join(MANIFEST_DIR, file), 'utf8'));
+  manifests.set(manifest.id, manifest);
+}
+
 const only = typeof args.services === 'string'
   ? args.services.split(',').map((s) => s.trim()).filter(Boolean)
   : null;
 if (only) {
-  const known = new Set(
-    readdirSync(MANIFEST_DIR)
-      .filter((file) => file.endsWith('.toml'))
-      .map((file) => parseToml(readFileSync(join(MANIFEST_DIR, file), 'utf8')).id),
-  );
-  const unknown = only.filter((id) => !known.has(id));
+  const unknown = only.filter((id) => !manifests.has(id));
   if (unknown.length > 0) {
-    console.error(`  --services 包含未知服务：${unknown.join('、')}（可用：${[...known].sort().join(', ')}）`);
+    console.error(`  --services 包含未知服务：${unknown.join('、')}（可用：${[...manifests.keys()].sort().join(', ')}）`);
     process.exit(1);
   }
 }
@@ -286,9 +288,9 @@ const matrix = [];
 const planEntries = [];
 const summary = [];
 
-for (const file of (await import('node:fs')).readdirSync(MANIFEST_DIR)) {
-  if (!file.endsWith('.toml')) continue;
-  const manifest = parseToml(readFileSync(join(MANIFEST_DIR, file), 'utf8'));
+let plannedServices = 0;
+let discoveredServices = 0;
+for (const manifest of manifests.values()) {
   const id = manifest.id;
   if (only && !only.includes(id)) continue;
   // 只有「需要源码构建」的服务才需要预编译包
@@ -297,6 +299,7 @@ for (const file of (await import('node:fs')).readdirSync(MANIFEST_DIR)) {
     console.error(`  ⚠ ${id} 没有 [latest] 自动发现配置，跳过`);
     continue;
   }
+  plannedServices += 1;
 
   const entries = selectByReleaseLines(
     (await discoverVersions(manifest.latest)).sort((a, b) =>
@@ -307,6 +310,7 @@ for (const file of (await import('node:fs')).readdirSync(MANIFEST_DIR)) {
     console.error(`  ⚠ ${id} 未发现任何版本`);
     continue;
   }
+  discoveredServices += 1;
   summary.push(`${id}: ${entries.map((entry) => entry.version).join(', ')}`);
 
   for (const entry of entries) {
@@ -329,6 +333,11 @@ for (const file of (await import('node:fs')).readdirSync(MANIFEST_DIR)) {
   }
 }
 
+// 所有待规划服务都发现失败时不能当「没有新版本」成功结束，否则上游/限流故障会被静默吞掉
+if (plannedServices > 0 && discoveredServices === 0) {
+  console.error('所有服务均未发现任何版本（上游不可用 / 限流 / 解析失败？）');
+  process.exit(1);
+}
 console.error(`规划结果：\n  ${summary.join('\n  ')}`);
 console.error(`待构建：${matrix.length} 个（服务 × 版本）`);
 
@@ -351,7 +360,7 @@ const TARGETS = [
 
 const jobs = [];
 for (const item of matrix) {
-  const manifest = parseToml(readFileSync(join(MANIFEST_DIR, `${item.service}.toml`), 'utf8'));
+  const manifest = manifests.get(item.service);
   for (const target of TARGETS) {
     const platform = manifest.platforms?.[target.key];
     // 清单没有该平台（如 apache/memcached/ruby 无 Windows）→ 不排任务

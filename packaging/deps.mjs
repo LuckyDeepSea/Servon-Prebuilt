@@ -50,8 +50,10 @@ for (const { service } of targets) {
   if (manifests.has(service)) continue;
   try {
     manifests.set(service, parseToml(readFileSync(join(manifestDir, `${service}.toml`), 'utf8')));
-  } catch {
-    console.error(`  ⚠ 清单 ${service}.toml 不存在，已跳过`);
+  } catch (error) {
+    // 显式指定的服务缺清单必须失败：静默跳过只会装出不完整的依赖集合
+    console.error(`  清单 ${join(manifestDir, `${service}.toml`)} 读取失败：${error.message}`);
+    process.exit(1);
   }
 }
 

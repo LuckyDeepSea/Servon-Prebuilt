@@ -37,6 +37,7 @@ import {
   BREW_FORMULA,
   ROOT,
   isCoreSystemLib,
+  isMacosSystemLib,
   parseArgs,
   resolveBrewFormula,
   resolveManifestDir,
@@ -771,12 +772,7 @@ if (!dryRun) {
       const bin = queue.shift();
       ensureWritable(bin);
       // 与应用侧 core/libs.rs 的排除表保持一致（/Library/Apple/ 是系统库，不该打进包）
-      const deps = machODeps(bin).filter(
-        (dep) =>
-          !dep.startsWith('/usr/lib/') &&
-          !dep.startsWith('/System/') &&
-          !dep.startsWith('/Library/Apple/'),
-      );
+      const deps = machODeps(bin).filter((dep) => !isMacosSystemLib(dep));
       for (const dep of deps) {
         const name = basename(dep);
         const target = join(libDir, name);

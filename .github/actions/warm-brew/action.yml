@@ -17,32 +17,17 @@ runs:
     - name: 恢复 Homebrew 缓存
       uses: ./.github/actions/brew-cache
 
-    - name: 安装本轮需要的全部公式
+    - name: 计算本轮需要的公式
+      id: deps
       shell: bash
       env:
         IN_TARGETS: ${{ inputs.targets }}
       run: |
         FORMULAS="$(node packaging/deps.mjs --targets "$IN_TARGETS")"
         echo "预热：$FORMULAS"
-        read -r -a FORMULA_LIST <<< "$FORMULAS"
-        # brew install 默认就会把「已装但过期」的公式升级到最新
-        brew install "${FORMULA_LIST[@]}" || true
+        echo "formulas=$FORMULAS" >> "$GITHUB_OUTPUT"
 
-        # 缓存只含 Cellar / opt，bin、lib、include 等目录里的符号链接不在缓存里，
-        # 这里重建（keg-only 公式如 openssl@3 会拒绝 link，忽略即可——
-        # 构建探测走的是 `brew --prefix <公式>`，不依赖 link）。
-        for formula in "${FORMULA_LIST[@]}"; do
-          brew link --overwrite "$formula" >/dev/null 2>&1 || true
-        done
-
-        # 安装后校验：`|| true` 会掩盖 brew 的失败，这里把没装上的公式显式报出来。
-        # 真正缺依赖时，构建前的头文件探测会给出可操作的报错，这里只是提前暴露。
-        MISSING=""
-        for formula in "${FORMULA_LIST[@]}"; do
-          brew list --formula --versions "$formula" >/dev/null 2>&1 || MISSING="$MISSING $formula"
-        done
-        if [ -n "$MISSING" ]; then
-          echo "::warning::以下公式未安装成功：$MISSING"
-        else
-          echo "公式校验通过：$FORMULAS"
-        fi
+    - name: 安装并校验公式
+      uses: ./.github/actions/brew-formulas
+      with:
+        formulas: ${{ steps.deps.outputs.formulas }}

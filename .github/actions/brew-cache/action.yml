@@ -41,7 +41,7 @@ runs:
         #   etc     post_install 在前缀目录生成的**真实文件**，缓存里没有就补不回来：
         #             · ca-certificates → etc/ca-certificates/cert.pem（证书包，缺了 TLS 校验失败）
         #             · openssl@3 / @4   → etc/openssl@X/cert.pem 链接
-        #           （已逐个核对本轮 40 个公式的 post_install，只有 etc 有真实文件；
+        #           （已逐个核对这批公式的 post_install，只有 etc 有真实文件；
         #             var / share / lib 下的都是指向 Cellar 的符号链接）
         #
         # bin / sbin / lib / include / share / var 里几乎都是指向 Cellar 的符号链接，
@@ -50,7 +50,7 @@ runs:
         # （libexec / Frameworks 我们的公式用不到，实测为空。）
         #
         # ⚠️ 新增公式时要重新核对：post_install 可能在前缀目录生成**真实文件**，而不只是写 Cellar。
-        # 本轮 40 个公式逐个核对源码，只有 etc 需要缓存：
+        # 当前这批公式逐个核对源码，只有 etc 需要缓存：
         #   ca-certificates → etc/ca-certificates/cert.pem（证书包，缺了 TLS 校验失败）
         #   openssl@3 / @4  → etc/openssl@X/cert.pem（链接）
         #   docbook / -xsl  → etc/xml/catalog（xmlcatalog 生成）

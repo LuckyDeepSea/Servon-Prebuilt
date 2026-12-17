@@ -53,8 +53,3 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch arm64 --dry-r
 ```
 
 完整参数、产物布局与 CI 矩阵见 [`packaging/README.md`](packaging/README.md)。
-
-## 历史包袱
-
-本仓库的提交历史在早期调试阶段被压缩过一次（多次 `--amend --force`）；从 2026-12-16 起改为
-「一次改动一个新提交 + 普通 push」，不再强推。

@@ -5,7 +5,7 @@
   "description": "Servon 预编译流水线：把需要源码构建的服务编译成各平台免编译包，并产出 Servon 可直接消费的版本索引",
   "scripts": {
     "build": "node build.mjs",
-    "plan": "node build.mjs --dry-run",
+    "plan": "node plan.mjs",
     "sync-manifests": "node sync-manifests.mjs"
   },
   "dependencies": {

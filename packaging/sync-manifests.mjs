@@ -5,8 +5,8 @@
  *
  * 用法：node sync-manifests.mjs [--from <内置清单目录>] [--to <目标目录>]
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,8 +30,12 @@ if (!existsSync(from)) {
   console.error(`源目录不存在：${from}（用 --from 指定应用仓库的 manifest/builtin）`);
   process.exit(1);
 }
-if (from === to) {
-  console.error('--from 与 --to 不能是同一个目录');
+if (from === to || from.startsWith(`${to}${sep}`)) {
+  console.error('--from 不能与 --to 相同或位于 --to 目录内');
+  process.exit(1);
+}
+if (existsSync(to) && lstatSync(to).isSymbolicLink()) {
+  console.error(`--to 不能是符号链接：${to}`);
   process.exit(1);
 }
 // 先确认源里确有清单，再删目标：防止源指错时把快照删空
@@ -40,12 +44,20 @@ if (readdirSync(from).filter((f) => f.endsWith('.toml')).length === 0) {
   process.exit(1);
 }
 
-rmSync(to, { recursive: true, force: true });
-mkdirSync(to, { recursive: true });
+// 先完整复制到临时目录再替换，复制中途失败不会留下半份清单快照
+const tmp = `${to}.tmp-${process.pid}`;
+rmSync(tmp, { recursive: true, force: true });
+mkdirSync(tmp, { recursive: true });
 let count = 0;
-for (const file of readdirSync(from)) {
-  if (!file.endsWith('.toml')) continue;
-  cpSync(join(from, file), join(to, file));
-  count += 1;
+try {
+  for (const file of readdirSync(from)) {
+    if (!file.endsWith('.toml')) continue;
+    cpSync(join(from, file), join(tmp, file));
+    count += 1;
+  }
+  rmSync(to, { recursive: true, force: true });
+  renameSync(tmp, to);
+} finally {
+  rmSync(tmp, { recursive: true, force: true });
 }
 console.log(`已同步 ${count} 份清单 → ${to}`);
