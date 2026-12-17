@@ -168,17 +168,32 @@ const discoverJson = async (spec) => {
 };
 
 const discoverVersions = async (spec) => {
-  const strategies = [];
-  if (spec.kind === 'listing' && spec.url && spec.pattern) strategies.push(['listing', () => discoverListing(spec)]);
-  if (spec.kind === 'json' && spec.url && spec.pattern) strategies.push(['json', () => discoverJson(spec)]);
-  if (spec.github_repo || spec.repo) strategies.push(['github', () => discoverGithub(spec)]);
-
   const merged = new Map();
-  for (const [name, strategy] of strategies) {
+  let primaryOk = false;
+  if (spec.kind === 'listing' && spec.url && spec.pattern) {
     try {
-      mergeEntries(merged, await strategy());
+      mergeEntries(merged, await discoverListing(spec));
+      primaryOk = true;
     } catch (error) {
-      console.error(`  ⚠ ${name} 失败：${error.message}`);
+      console.error(`  ⚠ listing 失败：${error.message}`);
+    }
+  } else if (spec.kind === 'json' && spec.url && spec.pattern) {
+    try {
+      mergeEntries(merged, await discoverJson(spec));
+      primaryOk = true;
+    } catch (error) {
+      console.error(`  ⚠ json 失败：${error.message}`);
+    }
+  }
+  if (spec.github_repo || spec.repo) {
+    // github_mode：fallback（默认，主解析失败或为空时才用）| merge（与主解析合并）
+    const useGithub = spec.github_mode === 'merge' || !primaryOk || merged.size === 0;
+    if (useGithub) {
+      try {
+        mergeEntries(merged, await discoverGithub(spec));
+      } catch (error) {
+        console.error(`  ⚠ github 失败：${error.message}`);
+      }
     }
   }
   return [...merged.values()];
