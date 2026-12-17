@@ -165,9 +165,15 @@ http {
     include {{ paths.etc }}/sites-enabled/*.conf;
 
     # 兜底 server：还没启用任何站点时也要监听 http 端口，
-    # 否则没有 listener → 健康检查连不上 → 实例启动后被回收
+    # 否则没有 listener → 健康检查连不上 → 实例启动后被回收。
+    # 地址必须跟随实例的监听范围：只写端口号等于 0.0.0.0，
+    # 「仅本机」的实例会因此被外部访问到这个兜底页。
+    # 只监听实例自己的 http 端口——站点级额外端口由各自的 server 块负责，
+    # 兜底页不该在这些端口上出现（没有它时 nginx 会选该端口上的第一个 server 块）。
     server {
-        listen {{ ports.http }} default_server;
+{% for bind in binds %}
+        listen {{ bind }}:{{ ports.http }} default_server;
+{% endfor %}
         server_name _;
         default_type text/plain;
         return 200 'Servon Nginx · 尚未启用站点';

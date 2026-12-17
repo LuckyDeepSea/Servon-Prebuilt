@@ -24,7 +24,25 @@ const merged = { schema: 1, updated_at: new Date().toISOString(), services: {} }
 // 1) 先放已发布的
 if (existsSync(existing)) {
   const old = JSON.parse(readFileSync(existing, 'utf8'));
+  // 结构校验：历史索引若是空文件 / 半截 JSON / 旧格式，静默当成「空索引」继续合并
+  // 会把历史产物一次性抹掉（发布不可逆）。这里直接失败，让人修好再发。
+  const servicesOk =
+    old &&
+    typeof old === 'object' &&
+    old.services &&
+    typeof old.services === 'object' &&
+    !Array.isArray(old.services);
+  if (!servicesOk) {
+    // 历史索引结构异常时直接失败：静默当成空索引会把已发布产物一次性抹掉
+    throw new Error(
+      `${existing} 结构异常（services 必须是对象，实际为 ${Array.isArray(old?.services) ? 'array' : typeof old?.services}），` +
+        '拒绝用它合并以免覆盖历史索引',
+    );
+  }
   for (const [service, versions] of Object.entries(old.services ?? {})) {
+    if (!Array.isArray(versions)) {
+      throw new Error(`${existing} 中 ${service} 的版本列表不是数组，拒绝合并`);
+    }
     merged.services[service] = JSON.parse(JSON.stringify(versions));
   }
 } else {
@@ -40,6 +58,7 @@ if (existsSync(assetsDir)) {
     const data = JSON.parse(readFileSync(file, 'utf8'));
     for (const [service, versions] of Object.entries(data.services ?? {})) {
       const list = (merged.services[service] ??= []);
+      if (!Array.isArray(versions)) continue;
       for (const entry of versions) {
         const hit = list.find((item) => item.version === entry.version);
         if (!hit) {
@@ -49,6 +68,9 @@ if (existsSync(assetsDir)) {
         }
         const incoming = entry.artifacts ?? [];
         const keys = new Set(incoming.map((artifact) => `${artifact.os}-${artifact.arch}`));
+        const replaced = (hit.artifacts ?? []).filter((artifact) =>
+          keys.has(`${artifact.os}-${artifact.arch}`),
+        ).length;
         hit.artifacts = [
           ...(hit.artifacts ?? []).filter((artifact) => !keys.has(`${artifact.os}-${artifact.arch}`)),
           ...incoming,
@@ -56,7 +78,8 @@ if (existsSync(assetsDir)) {
         // 只在非默认状态时覆盖：本轮新版本一律写 `stable`，
         // 无条件覆盖会把历史 `latest` 降级成 `stable`
         if (entry.status && entry.status !== 'stable') hit.status = entry.status;
-        artifactCount += incoming.length;
+        // 计数只算「净新增」：被同平台覆盖掉的旧条目不算本轮新产物
+        artifactCount += Math.max(0, incoming.length - replaced);
       }
     }
   }

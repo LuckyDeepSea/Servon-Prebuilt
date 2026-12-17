@@ -12,6 +12,16 @@ inputs:
 runs:
   using: composite
   steps:
+    # verify.mjs 要检查 Linux 产物的 ELF rpath / 未解析依赖：publish 跑在 ubuntu 上，
+    # 但干净 runner 默认没有这些工具（此前 patchelf 不存在时 verify 直接 `continue`
+    # 跳过整段检查，Linux 重定位坏了也发现不了）。这里显式装齐。
+    - name: 安装校验工具（Linux ELF 检查用）
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends binutils patchelf file
+
     - name: 拉取已发布索引（避免覆盖后丢失历史产物）
       shell: bash
       env:

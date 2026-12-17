@@ -121,11 +121,17 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 1. **索引可匿名下载**——仓库是私有的话 Servon 拉不到，这里会直接暴露；
 2. **sha256 与索引一致**——防上传损坏 / 覆盖错位；
 3. **归档内包含清单声明的每个 bin 角色**——防角色路径错导致「装完找不到可执行文件」；
-4. **依赖自足**（解开归档静态检查）——Linux 跑 `ldd` 不应有 `not found`；
-   macOS 的 `otool -L` 依赖必须能在包内 `lib/` 或系统库找到，且 **LC_RPATH 只允许 `@loader_path`**
-   （残留 `/opt/homebrew/...` 绝对 rpath 会让用户机上的同名旧库抢先加载）。
+4. **依赖自足**（解开归档静态检查）——
+   - Linux：`ldd` 不应有 `not found`；`readelf -d` 的 **RPATH / RUNPATH 只允许 `$ORIGIN` 前缀**
+     （残留 `/opt/homebrew/...` 之类的绝对 rpath 会让用户机上的同名旧库抢先加载）；
+   - macOS：`otool -L` 依赖必须能在包内 `lib/` 或系统库找到，且 **LC_RPATH 只允许 `@loader_path`**。
 
 任何一项不过，publish job 失败（产物已上传，但会收到失败通知）。
+
+**校验工具必须在 publish 环境里安装**：`binutils`（`readelf` / `ldd`）、`patchelf`、`file`。
+`publish` action 会显式 `apt-get install`。工具缺失时 `verify.mjs` **直接报错**，
+不会像早期实现那样「检测不到 patchelf 就跳过整段 ELF 检查」——
+那种写法会让 Linux 产物完全不受校验，且日志看起来一切正常。
 
 ## 产物自检
 
@@ -183,7 +189,20 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 | `macos_x64_runner` / `macos_arm64_runner` | choice | runner 标签 |
 | `linux_x64_runner` / `linux_arm_runner` | choice | runner 标签 |
 
-**注意**：无效的 runner 标签不会报错，job 会一直排队不分配。
+**runner 标签会先过白名单**：`plan` job 的第一步把四个 runner 输入逐一对白名单校验，
+非法值直接 `::error::` 并让 job 失败（空值回落默认）。原因是 `choice` 只在 UI 里限死选项，
+**经 API 触发 `workflow_dispatch` 时 inputs 不做枚举校验**，而 `runs-on` 会直接吃这个值——
+不校验就可能把 job 派到任意标签（含 `self-hosted`）。校验通过的值写入 job outputs，
+`plan.mjs` 的 `matrix.os` 与各 job 的 `runs-on` 都使用校验后的值。
+
+允许的标签：
+
+| 输入 | 允许值 | 默认 |
+| --- | --- | --- |
+| `macos_arm64_runner` | `macos-26` / `macos-15` / `macos-latest` | `macos-26` |
+| `macos_x64_runner` | `macos-26-intel` / `macos-15-intel` | `macos-26-intel` |
+| `linux_x64_runner` | `ubuntu-latest` / `ubuntu-26.04` / `ubuntu-24.04` / `ubuntu-22.04` | `ubuntu-latest` |
+| `linux_arm_runner` | `ubuntu-26.04-arm` / `ubuntu-24.04-arm` / `ubuntu-22.04-arm` | `ubuntu-26.04-arm` |
 
 ## 流水线做了什么
 
@@ -216,9 +235,15 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 5. **打包**：统一 `tar.gz` + sha256（bsdtar 在 macOS / Linux 上都自带，解压 zip 也用它）；
 6. **写索引**：每个构建 job 写自己的 `dist/index.json`，随产物一起上传为 artifact；
 7. **发布**（`.github/actions/publish`，发布 job 与「补发产物」workflow 共用）：
-   拉取已发布索引 → `merge-index.mjs` 合并（同服务同版本的同平台产物会被替换，其余平台保留）
+   拉取已发布索引 → `merge-index.mjs` 合并（同服务同版本的同平台产物会被替换，其余平台保留；
+   `status` 只在非 `stable` 时覆盖，避免把历史 `latest` 降级）
    → **先传产物、最后传索引**（中途失败不会发布指向缺失产物的索引）→ `verify.mjs` 端到端校验。
    一个产物都没有时不上传，避免用「只剩本轮」的索引覆盖已发布索引。
+
+   **历史索引结构不合法时 `merge-index.mjs` 直接抛错**（`services` 缺失、为数组、某服务的版本列表
+   不是数组）：早期实现会把它当成空索引继续合并，等于一次性抹掉已发布产物（不可逆）。
+   `publish` action 在拉取阶段也区分「首次发布」与「Release 存在但 index.json 拉取失败」——
+   后者直接失败，不会退化成首次发布。
 
 ## 在 Servon 里使用
 

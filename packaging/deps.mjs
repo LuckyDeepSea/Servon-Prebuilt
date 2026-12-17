@@ -83,4 +83,25 @@ for (const { service, version } of targets) {
   for (const formula of EXTRA[service] ?? []) formulas.add(formula);
 }
 
+// 同一批 targets 里，同一个库被不同版本升级到不同「版本化公式」（如 openssl@3 / openssl@4），
+// 预热 job 会把两个都装上。构建期按清单规则只用一个（probeLibs 优先用 brew --prefix），
+// 所以不影响产物正确性；但 `brew link --overwrite` 会让后装的覆盖 symlink，
+// 且多装一份要额外几分钟——这里显式提示，便于决定是否拆开 targets。
+const versioned = new Map();
+for (const formula of formulas) {
+  const match = formula.match(/^([a-z0-9_-]+)@(\d+)$/);
+  if (!match) continue;
+  const [, base, major] = match;
+  if (!versioned.has(base)) versioned.set(base, new Set());
+  versioned.get(base).add(major);
+}
+for (const [base, majors] of versioned) {
+  if (majors.size > 1) {
+    console.error(
+      `  ⚠ ${base} 在本轮 targets 里命中多个主版本（${[...majors].sort().join(', ')}）：` +
+        '预热会同时安装，构建期按清单规则只会用其中一个',
+    );
+  }
+}
+
 process.stdout.write([...formulas].sort().join(' '));

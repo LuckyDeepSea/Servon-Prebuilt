@@ -80,6 +80,11 @@ jobs:
       matrix_other: ${{ steps.plan.outputs.matrix_other }}
       targets: ${{ steps.plan.outputs.targets }}
       empty: ${{ steps.plan.outputs.empty }}
+      # 校验过的 runner 标签：`runs-on` 会直接使用，必须是白名单内的已知标签。
+      # workflow_dispatch 的 choice 只在 UI 里限死选项，经 API 触发时 inputs 不做枚举校验，
+      # 原样传给 runs-on 会让任意标签（含 self-hosted）被接受。
+      runner_macos_arm64: ${{ steps.runners.outputs.macos_arm64 }}
+      runner_macos_x64: ${{ steps.runners.outputs.macos_x64 }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -103,16 +108,60 @@ jobs:
               echo "::warning::拉取已发布索引失败，本轮将重建全部版本：$(cat download.err)"
             fi
           fi
+      - name: 校验 runner 标签（白名单）
+        id: runners
+        env:
+          IN_MACOS_ARM64: ${{ github.event.inputs.macos_arm64_runner }}
+          IN_MACOS_X64: ${{ github.event.inputs.macos_x64_runner }}
+          IN_LINUX_X64: ${{ github.event.inputs.linux_x64_runner }}
+          IN_LINUX_ARM: ${{ github.event.inputs.linux_arm_runner }}
+        run: |
+          # 只接受下列已知标签；空值回落到默认，其它值直接让 job 失败。
+          #
+          # 注意**不能用 `VAR=$(pick ...)` 的命令替换**：命令替换会开子 shell，
+          # `exit 1` 只退出子 shell，主脚本继续跑，非法值还会被当成「合法值」写进 outputs
+          # （错误文案也会被当结果）。必须先用 return 码判定，再取值。
+          check() {
+            local label="$1"; local value="$2"; shift 2
+            if [ -z "$value" ]; then return 0; fi
+            for allowed in "$@"; do
+              if [ "$value" = "$allowed" ]; then return 0; fi
+            done
+            echo "::error::非法的 $label：$value（允许：$*）"
+            return 1
+          }
+
+          ARM="$IN_MACOS_ARM64";     [ -n "$ARM" ]  || ARM='macos-26'
+          X64="$IN_MACOS_X64";       [ -n "$X64" ]  || X64='macos-26-intel'
+          LX64="$IN_LINUX_X64";      [ -n "$LX64" ] || LX64='ubuntu-latest'
+          LARM="$IN_LINUX_ARM";      [ -n "$LARM" ] || LARM='ubuntu-26.04-arm'
+
+          check 'macOS arm64 runner' "$ARM"  macos-26 macos-15 macos-latest || exit 1
+          check 'macOS x64 runner'   "$X64"  macos-26-intel macos-15-intel || exit 1
+          check 'Linux x64 runner'   "$LX64" ubuntu-latest ubuntu-26.04 ubuntu-24.04 ubuntu-22.04 || exit 1
+          check 'Linux arm runner'   "$LARM" ubuntu-26.04-arm ubuntu-24.04-arm ubuntu-22.04-arm || exit 1
+
+          {
+            echo "macos_arm64=$ARM"
+            echo "macos_x64=$X64"
+            echo "linux_x64=$LX64"
+            echo "linux_arm=$LARM"
+          } >> "$GITHUB_OUTPUT"
+          # 变量一律写 ${VAR}：紧跟全角标点时 `$VAR；` 会把标点当成变量名的一部分，
+          # bash 找不到该变量就展开成空，日志会静默缺字段（实测踩过）。
+          echo "runner 标签：macos arm64=${ARM} x64=${X64} ； linux x64=${LX64} arm=${LARM}"
+
       - name: 自动检测最新版本并生成构建矩阵
         id: plan
         working-directory: packaging
         env:
           # 提高 GitHub API 限流（匿名 60 次/小时 → 5000 次/小时）
           GITHUB_TOKEN: ${{ github.token }}
-          MACOS_X64_RUNNER: ${{ github.event.inputs.macos_x64_runner || 'macos-26-intel' }}
-          MACOS_ARM64_RUNNER: ${{ github.event.inputs.macos_arm64_runner || 'macos-26' }}
-          LINUX_X64_RUNNER: ${{ github.event.inputs.linux_x64_runner || 'ubuntu-latest' }}
-          LINUX_ARM_RUNNER: ${{ github.event.inputs.linux_arm_runner || 'ubuntu-26.04-arm' }}
+          # 用上一步校验过的值：matrix.os 会直接作为 runs-on，不能带未校验的输入
+          MACOS_X64_RUNNER: ${{ steps.runners.outputs.macos_x64 }}
+          MACOS_ARM64_RUNNER: ${{ steps.runners.outputs.macos_arm64 }}
+          LINUX_X64_RUNNER: ${{ steps.runners.outputs.linux_x64 }}
+          LINUX_ARM_RUNNER: ${{ steps.runners.outputs.linux_arm }}
           # 输入一律经 env 传入：直接插进 `run: |` 的 `${{ }}` 会在 shell 解析**之前**展开，
           # 值里的 `"` 能闭合引号并注入 `$( )`——数组只防分词，防不住这个。
           IN_LIMIT: ${{ github.event.inputs.limit || '2' }}
@@ -154,7 +203,7 @@ jobs:
     name: "🔥 预热 Homebrew（arm64）"
     needs: plan
     if: needs.plan.outputs.matrix_macos_arm64 != '{"include":[]}'
-    runs-on: ${{ github.event.inputs.macos_arm64_runner || 'macos-26' }}
+    runs-on: ${{ needs.plan.outputs.runner_macos_arm64 }}
     # Intel macOS 26 没有 bottle，brew 要源码编译 30+ 个公式（icu4c/openssl 各 5~10 分钟），留足余量
     timeout-minutes: 180
     env:
@@ -178,7 +227,7 @@ jobs:
     name: "🔥 预热 Homebrew（x64）"
     needs: plan
     if: needs.plan.outputs.matrix_macos_x64 != '{"include":[]}'
-    runs-on: ${{ github.event.inputs.macos_x64_runner || 'macos-26-intel' }}
+    runs-on: ${{ needs.plan.outputs.runner_macos_x64 }}
     # Intel macOS 26 没有 bottle，brew 要源码编译 30+ 个公式（icu4c/openssl 各 5~10 分钟），留足余量
     timeout-minutes: 180
     env:

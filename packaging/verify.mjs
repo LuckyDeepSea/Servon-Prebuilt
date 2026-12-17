@@ -13,10 +13,20 @@ import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+
+/** 某个外部工具是否可用（用 `--version` 探测，不依赖硬编码路径）。 */
+const hasTool = (name) => {
+  try {
+    execFileSync(name, ['--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+};
 /** 并发校验的产物数（每个产物一个独立下载 + sha256 + 列归档） */
 const CONCURRENCY = 4;
 
@@ -124,17 +134,39 @@ async function checkRelocation(target, listing, artifact) {
           return `${rel} 残留构建机 rpath：${absolute.join('、')}`;
         }
       } else {
-        // Linux 在 macOS runner 上无法 ldd，只能校验同类问题：patchelf 不可用时跳过
-        if (!existsSync('/usr/bin/patchelf') && !existsSync('/usr/local/bin/patchelf')) continue;
-        let deps;
+        // Linux 产物只在 Linux runner 上校验（publish / republish 都跑在 ubuntu）。
+        // 此前以「patchelf 是否存在」作为是否检查的开关，而 publish 从不装它，
+        // 导致整段 ELF 检查被静默跳过——rpath 写错、漏打包都发现不了。
+        // 现在改为：在 Linux 上必须检查，工具缺失就报错（由 publish action 负责安装）。
+        if (process.platform !== 'linux') continue;
+        if (!hasTool('readelf') || !hasTool('ldd')) {
+          return `校验环境缺少 readelf/ldd，无法检查 ELF 依赖（应在 publish action 中安装 binutils）`;
+        }
+        // ① 不得有未解析依赖
+        let notFound;
         try {
           const { stdout } = await execFileAsync('ldd', [file]);
-          deps = stdout.split('\n').filter((line) => line.includes('not found'));
+          notFound = stdout.split('\n').filter((line) => line.includes('not found'));
         } catch {
-          continue;
+          continue; // 非 ELF 或静态链接
         }
-        if (deps.length > 0) {
-          return `${rel} 存在未解析依赖：${deps.map((d) => d.trim().split(' ')[0]).join('、')}`;
+        if (notFound.length > 0) {
+          return `${rel} 存在未解析依赖：${notFound.map((d) => d.trim().split(' ')[0]).join('、')}`;
+        }
+        // ② RPATH / RUNPATH 只允许 $ORIGIN 前缀（构建机绝对路径会在目标机加载到错误库）
+        // readelf 失败必须报错而不是当成「没有 rpath」——静默跳过等于这项检查不存在。
+        // 能跑到这里的文件已经通过了 ldd（说明是 ELF），readelf 不该失败。
+        const { stdout: dynamic } = await execFileAsync('readelf', ['-d', file]).catch((error) => {
+          throw new Error(`${rel} 无法用 readelf 读取动态段：${String(error.message).split('\n')[0]}`);
+        });
+        for (const line of dynamic.split('\n')) {
+          const match = line.match(/\((?:RPATH|RUNPATH)\).*\[(.+)\]/);
+          if (!match) continue;
+          const entries = match[1].split(':').filter(Boolean);
+          const absolute = entries.filter((entry) => !entry.startsWith('$ORIGIN'));
+          if (absolute.length > 0) {
+            return `${rel} 残留构建机 rpath：${absolute.join('、')}`;
+          }
         }
       }
     }

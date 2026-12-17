@@ -83,6 +83,7 @@ template = '''
 {
 	admin 127.0.0.1:{{ ports.admin }}
 	auto_https off
+	# http_port / https_port 只决定端口号；绑定地址由各站点 vhost 的 bind 指令决定
 	http_port {{ ports.http }}
 	https_port {{ ports.https }}
 	order php_fastcgi before file_server

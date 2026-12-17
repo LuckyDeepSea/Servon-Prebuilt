@@ -122,8 +122,17 @@ template = '''
 # Servon 托管配置：Apache {{ version }} · 实例 {{ instance }}
 ServerRoot "{{ paths.install }}"
 ServerName localhost
-Listen {{ ports.http }}
-Listen {{ ports.https }}
+# 覆盖全部被站点使用的端口（站点可以各自选端口）
+{% for port in http_ports %}
+{% for bind in binds %}
+Listen {{ bind }}:{{ port }}
+{% endfor %}
+{% endfor %}
+{% for port in https_ports %}
+{% for bind in binds %}
+Listen {{ bind }}:{{ port }}
+{% endfor %}
+{% endfor %}
 PidFile "{{ paths.run }}/apache-{{ instance }}.pid"
 ErrorLog "{{ paths.logs }}/error.log"
 LogLevel {{ fields.log_level }}
