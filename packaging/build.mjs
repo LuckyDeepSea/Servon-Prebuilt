@@ -164,6 +164,19 @@ const sameFile = (a, b) => {
   }
 };
 
+/** 内容完全相同（不同路径的构建副本，如 ruby 的 src/libruby.so 与 prefix/lib/libruby.so） */
+const sameContent = (a, b) => {
+  try {
+    const sa = statSync(a);
+    const sb = statSync(b);
+    if (!sa.isFile() || !sb.isFile() || sa.size !== sb.size) return false;
+    if (sa.dev === sb.dev && sa.ino === sb.ino) return true;
+    return readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return false;
+  }
+};
+
 const expand = (input, vars) => String(input).replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? '');
 
 /**
@@ -757,7 +770,12 @@ if (!dryRun) {
         // 这是同一份文件而不是同名冲突：先判 sameFile(source, target) 再判冲突
         const sameAsTarget = sameFile(source, target);
         const known = copied.get(name);
-        if (known !== undefined && known !== realSource && !sameAsTarget) {
+        if (
+          known !== undefined &&
+          known !== realSource &&
+          !sameAsTarget &&
+          !sameContent(known, realSource)
+        ) {
           throw new Error(
             `同名库来源冲突：${name}\n  已打包：${known}\n  又遇到：${realSource}\n` +
               '同一 basename 来自不同目录会在目标机上加载到错误版本，请显式处理后再构建',
@@ -840,7 +858,12 @@ if (!dryRun) {
         const realDep = existsSync(dep) ? realpathSync(dep) : null;
         // 前缀内部已安装到 lib/ 的库（libpq.so.5 等）不能重复复制
         const knownLinux = copied.get(name);
-        if (knownLinux !== undefined && knownLinux !== realDep && !sameAsTarget) {
+        if (
+          knownLinux !== undefined &&
+          knownLinux !== realDep &&
+          !sameAsTarget &&
+          !(realDep && sameContent(knownLinux, realDep))
+        ) {
           throw new Error(
             `同名库来源冲突：${name}\n  已打包：${knownLinux}\n  又遇到：${realDep}`,
           );
