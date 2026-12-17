@@ -219,7 +219,8 @@ const collectObjects = (value, out = []) => {
 
 /**
  * JSON 接口发现：优先按清单的 `json_field` / `json_sha256`（与 Servon 端一致），
- * `json_skip_flag` 跳过指定布尔字段为 true 的归档条目（如 php.net museum）；
+ * `json_items` 遍历条目内记录数组（如 php.net source），`json_skip_flag` 跳过指定布尔字段
+ * 为 true 的归档条目（如 php.net museum）；
  * 没声明时兜底为「收集所有字符串按正则抓版本」。
  */
 const discoverJson = async (spec) => {
@@ -233,12 +234,25 @@ const discoverJson = async (spec) => {
       // 清单可声明 `json_skip_flag`（PHP 为 `museum`）：该布尔字段为 true 的归档条目跳过，
       // 未声明的 JSON 源不做额外过滤
       if (spec.json_skip_flag && jsonPath(item, spec.json_skip_flag) === true) continue;
-      const raw = jsonPath(item, spec.json_field);
-      if (typeof raw !== 'string') continue;
-      const sha = spec.json_sha256 ? jsonPath(item, spec.json_sha256) : undefined;
-      for (const entry of extractEntries(spec, raw, pattern)) {
-        if (sha && !entry.sha256) entry.sha256 = sha;
-        mergeEntries(found, [entry]);
+      // `json_items`（PHP 为 `source`）：版本条目下有多条文件记录时逐条取 filename/sha256，
+      // 由 pattern 选中实际文件（如 .tar.gz），保证下载文件与校验和配对
+      let records = [item];
+      if (spec.json_items) {
+        const nested = jsonPath(item, spec.json_items);
+        records = Array.isArray(nested)
+          ? nested
+          : nested && typeof nested === 'object'
+            ? Object.values(nested)
+            : [];
+      }
+      for (const record of records) {
+        const raw = jsonPath(record, spec.json_field);
+        if (typeof raw !== 'string') continue;
+        const sha = spec.json_sha256 ? jsonPath(record, spec.json_sha256) : undefined;
+        for (const entry of extractEntries(spec, raw, pattern)) {
+          if (sha && !entry.sha256) entry.sha256 = sha;
+          mergeEntries(found, [entry]);
+        }
       }
     }
     return [...found.values()];

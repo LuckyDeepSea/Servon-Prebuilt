@@ -375,11 +375,12 @@ github_repo = "php/php-src"
 github_mode = "merge"
 kind = "json"
 url = "https://www.php.net/releases/index.php?json"
-json_field = "source.0.filename"
+json_items = "source"
+json_field = "filename"
 # php.net 用 museum 标记归档旧大版本（3.0.18 / 4.4.9），不能作为构建候选
 json_skip_flag = "museum"
 pattern = 'php-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'
-json_sha256 = "source.0.sha256"
+json_sha256 = "sha256"
 
 # ---------------------------------------------------------------- 扩展
 # kind = "bundled"：随本次构建一起编译进 PHP（configure 已启用），始终可用
