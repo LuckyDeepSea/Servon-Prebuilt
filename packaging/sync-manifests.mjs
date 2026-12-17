@@ -16,11 +16,22 @@ const value = (name, fallback) => {
   return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
 };
 
-const from = resolve(value('from', join(ROOT, 'src-tauri/src/manifest/builtin')));
+const from = resolve(
+  value('from', join(ROOT, '..', 'Servon/src-tauri/src/manifest/builtin')),
+);
 const to = resolve(value('to', join(ROOT, 'packaging/manifests')));
 
 if (!existsSync(from)) {
-  console.error(`源目录不存在：${from}`);
+  console.error(`源目录不存在：${from}（用 --from 指定应用仓库的 manifest/builtin）`);
+  process.exit(1);
+}
+if (from === to) {
+  console.error('--from 与 --to 不能是同一个目录');
+  process.exit(1);
+}
+// 先确认源里确有清单，再删目标：防止源指错时把快照删空
+if (readdirSync(from).filter((f) => f.endsWith('.toml')).length === 0) {
+  console.error(`源目录没有 .toml 清单：${from}`);
   process.exit(1);
 }
 

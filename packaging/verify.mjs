@@ -11,10 +11,20 @@
  */
 import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
+import { isCoreSystemLib, isMacosSystemLib, parseMachO } from './common.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -83,82 +93,80 @@ let checked = 0;
  *
  * 不做「执行二进制」式的冒烟（runner 与目标机 ABI 可能不同），只做静态依赖检查。
  */
-async function checkRelocation(target, listing, artifact) {
+async function checkRelocation(target, artifact) {
   const dir = mkdtempSync(join(tmpdir(), 'servon-verify-'));
   try {
     await execFileAsync('tar', ['-xzf', target, '-C', dir], { maxBuffer: 64 * 1024 * 1024 });
     const walk = (root, out = []) => {
       for (const name of readdirSync(root)) {
         const full = join(root, name);
-        const meta = statSync(full);
-        if (meta.isDirectory()) walk(full, out);
-        else out.push(full);
+        const meta = lstatSync(full);
+        if (meta.isSymbolicLink()) {
+          out.push({ file: full, symlink: true });
+        } else if (meta.isDirectory()) {
+          walk(full, out);
+        } else {
+          out.push({ file: full, symlink: false });
+        }
       }
       return out;
     };
     const libDir = join(dir, 'lib');
     const files = walk(dir);
     const isDarwin = artifact.os === 'macos';
+    if (!isDarwin && !hasTool('readelf')) {
+      return `校验环境缺少 readelf，无法检查 ELF 依赖（应在 publish action 中安装 binutils）`;
+    }
 
-    for (const file of files) {
+    for (const { file, symlink } of files) {
       const rel = file.slice(dir.length + 1);
-      if (statSync(file).size < 4096) continue;
+      if (symlink) {
+        // 归档里只允许符号链接指向包内，悬空或指向构建机绝对路径都不行
+        const targetPath = readlinkSync(file);
+        if (targetPath.startsWith('/')) return `${rel} 符号链接指向绝对路径：${targetPath}`;
+        continue;
+      }
 
       if (isDarwin) {
-        let deps;
-        try {
-          const { stdout } = await execFileAsync('otool', ['-L', file]);
-          deps = stdout
-            .split('\n')
-            .slice(1)
-            .map((line) => line.trim().match(/^(.+?)\s+\(compatibility version/)?.[1])
-            .filter(Boolean);
-        } catch {
-          continue; // 非 Mach-O
-        }
-        for (const dep of deps) {
-          if (dep.startsWith('/usr/lib/') || dep.startsWith('/System/') || dep.startsWith('/Library/Apple/')) {
+        // 纯 JS 解析 Mach-O：publish 跑在 ubuntu 上没有 otool，调 otool 只会被
+        // catch 吞成「非 Mach-O」，整段 macOS 依赖/LC_RPATH 检查形同不存在。
+        const macho = parseMachO(readFileSync(file));
+        if (!macho) continue; // 非 Mach-O（脚本 / 数据文件）
+        for (const dep of macho.deps) {
+          if (isMacosSystemLib(dep)) continue;
+          if (
+            dep.startsWith('@rpath/') ||
+            dep.startsWith('@loader_path/') ||
+            dep.startsWith('@executable_path/')
+          ) {
+            const name = basename(dep);
+            if (!existsSync(join(libDir, name))) {
+              return `${rel} 依赖 ${dep} 在包内 lib/ 中不存在`;
+            }
             continue;
           }
-          const name = basename(dep);
-          if (!existsSync(join(libDir, name)) && !existsSync(dep)) {
-            return `${rel} 依赖 ${dep} 在包内与构建机上都不存在`;
+          return `${rel} 残留构建机绝对依赖：${dep}`;
+        }
+        for (const rp of macho.rpaths) {
+          if (!rp.startsWith('@loader_path')) {
+            return `${rel} 残留构建机 rpath：${rp}`;
           }
         }
-        const { stdout: rpaths } = await execFileAsync('otool', ['-l', file]).catch(() => ({ stdout: '' }));
-        const absolute = rpaths
-          .split('\n')
-          .map((line) => line.trim().match(/^path (.+?)\s+\(offset \d+\)$/)?.[1] ?? '')
-          .filter((rp) => rp && !rp.startsWith('@loader_path'));
-        if (absolute.length > 0) {
-          return `${rel} 残留构建机 rpath：${absolute.join('、')}`;
-        }
       } else {
-        // Linux 产物只在 Linux runner 上校验（publish / republish 都跑在 ubuntu）。
-        // 此前以「patchelf 是否存在」作为是否检查的开关，而 publish 从不装它，
-        // 导致整段 ELF 检查被静默跳过——rpath 写错、漏打包都发现不了。
-        // 现在改为：在 Linux 上必须检查，工具缺失就报错（由 publish action 负责安装）。
-        if (process.platform !== 'linux') continue;
-        if (!hasTool('readelf') || !hasTool('ldd')) {
-          return `校验环境缺少 readelf/ldd，无法检查 ELF 依赖（应在 publish action 中安装 binutils）`;
-        }
-        // ① 不得有未解析依赖
-        let notFound;
+        // Linux：用 readelf 做架构无关的静态检查（ldd 对异架构 ELF 会失败，
+        // 且会借用 runner 宿主机系统库掩盖漏打包，不能作为判定依据）。
+        let dynamic;
         try {
-          const { stdout } = await execFileAsync('ldd', [file]);
-          notFound = stdout.split('\n').filter((line) => line.includes('not found'));
+          dynamic = (await execFileAsync('readelf', ['-d', file], { maxBuffer: 16 * 1024 * 1024 })).stdout;
         } catch {
-          continue; // 非 ELF 或静态链接
+          continue; // 非 ELF（例如文档 / 脚本）
         }
-        if (notFound.length > 0) {
-          return `${rel} 存在未解析依赖：${notFound.map((d) => d.trim().split(' ')[0]).join('、')}`;
+        const needed = [...dynamic.matchAll(/\(NEEDED\)\s+Shared library: \[([^\]]+)\]/g)].map((m) => m[1]);
+        for (const lib of needed) {
+          if (existsSync(join(libDir, lib)) || isCoreSystemLib(lib)) continue;
+          return `${rel} 缺少依赖 ${lib}（包内 lib/ 无且非核心系统库）`;
         }
-        // ② RPATH / RUNPATH 只允许 $ORIGIN 前缀（构建机绝对路径会在目标机加载到错误库）
-        // readelf 失败必须报错而不是当成「没有 rpath」——静默跳过等于这项检查不存在。
-        // 能跑到这里的文件已经通过了 ldd（说明是 ELF），readelf 不该失败。
-        const { stdout: dynamic } = await execFileAsync('readelf', ['-d', file]).catch((error) => {
-          throw new Error(`${rel} 无法用 readelf 读取动态段：${String(error.message).split('\n')[0]}`);
-        });
+        // RPATH / RUNPATH 只允许 $ORIGIN 前缀（构建机绝对路径会在目标机加载到错误库）
         for (const line of dynamic.split('\n')) {
           const match = line.match(/\((?:RPATH|RUNPATH)\).*\[(.+)\]/);
           if (!match) continue;
@@ -225,7 +233,7 @@ const checkOne = async ({ service, version, artifact }) => {
 
   // 重定位是否真的成功：只看「能解压 + bin 存在」发现不了 rpath 写错或漏打包。
   // 这里检查归档内每个 ELF / Mach-O 的依赖是否都能在包内 lib/ 或系统库里找到。
-  const relocateIssue = await checkRelocation(target, listing, artifact);
+  const relocateIssue = await checkRelocation(target, artifact);
   if (relocateIssue) {
     failures.push(`${label}：${relocateIssue}`);
     return;

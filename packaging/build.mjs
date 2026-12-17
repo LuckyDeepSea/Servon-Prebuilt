@@ -33,7 +33,14 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { BREW_FORMULA, ROOT, parseArgs, resolveBrewFormula, resolveManifestDir } from './common.mjs';
+import {
+  BREW_FORMULA,
+  ROOT,
+  isCoreSystemLib,
+  parseArgs,
+  resolveBrewFormula,
+  resolveManifestDir,
+} from './common.mjs';
 
 const args = parseArgs();
 const MANIFEST_DIR = resolveManifestDir(args);
@@ -105,6 +112,29 @@ const run = (cmd, cmdArgs, opts = {}) => {
   }
   return result.stdout ?? '';
 };
+
+/**
+ * 解析校验和文件，返回与 fileName 对应的 sha256：
+ * - 单行纯哈希（`<hash>` 或 `<hash>  <file>`）：直接采用
+ * - 多行 `hash  filename` / `SHA256 (filename) = hash`：按文件名匹配
+ */
+function parseChecksumFile(text, fileName) {
+  const lines = String(text)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 1) {
+    const token = lines[0].split(/\s+/)[0].replace(/^\*/, '');
+    if (/^[a-fA-F0-9]{64}$/.test(token)) return token;
+  }
+  for (const line of lines) {
+    const bsd = line.match(/^SHA256\s*\((.+?)\)\s*=\s*([a-fA-F0-9]{64})$/i);
+    if (bsd && basename(bsd[1].trim()) === fileName) return bsd[2];
+    const plain = line.match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+    if (plain && basename(plain[2].trim()) === fileName) return plain[1];
+  }
+  return null;
+}
 
 const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
@@ -191,7 +221,9 @@ const probeLibs = (requiresLibs, build, version) => {
   const sdk = spawnSync('xcrun', ['--show-sdk-path'], { encoding: 'utf8' });
   const extraRoots = sdk.status === 0 && sdk.stdout.trim() ? [`${sdk.stdout.trim()}/usr/include`] : [];
   for (const lib of requiresLibs) {
-    const name = lib.split('/')[0];
+    // 去掉 `.h` 才能命中 BREW_FORMULA（映射键是库名，如 pcre2 / zip）；
+    // 之前对 `pcre2.h` 这类无目录头的名字会查表失败、退化成 brew --prefix pcre2.h
+    const name = lib.split('/')[0].replace(/\.h$/, '');
     // brew 前缀优先：系统 SDK 里常有同名但更旧的头文件（如 unicode/uversion.h），
     // 用 brew 的才符合「始终用最新依赖」
     // 注意：brew --prefix 对「未安装」的公式也会返回路径并成功，
@@ -258,7 +290,7 @@ const entry = (manifest.versions ?? []).find((item) => item.version === version)
 // 找不到文件必须报错——静默跳过会让模板变量缺失，报成「变量未提供」这种误导性错误。
 let planEntry = null;
 if (typeof args.plan === 'string') {
-  const candidates = [args.plan, join(args.plan, 'plan.json'), join(args.plan, 'dist/plan.json')];
+  const candidates = [args.plan, join(args.plan, 'plan.json')];
   // 注意必须判断是文件：目录也会让 existsSync 返回 true
   const planFile = candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
   if (!planFile) {
@@ -341,15 +373,17 @@ const usableSources = allSources.filter((item) => item.region !== 'cn');
 if (usableSources.length === 0 && allSources.length > 0) {
   console.warn('  ⚠ 清单只声明了 cn 源，流水线仍会尝试（GitHub runner 访问国内镜像通常很慢）');
 }
-const sourceUrls = (platform.url.includes('{source}')
-  ? (usableSources.length > 0 ? usableSources : allSources).map((item) =>
-      expand(platform.url, { ...vars, source: item.base ?? '' }),
-    )
-  : [expand(platform.url, vars)]
-).map((url) =>
+const normalizeUrl = (url) =>
   // 路径里的重复斜杠（base 结尾 + 模板开头）统一折叠，避免个别站点对 `//` 返回 404
-  url.replace(/^(https?:\/\/[^/]+)(\/.*)$/, (_, origin, path) => `${origin}${path.replace(/\/{2,}/g, '/')}`),
-);
+  url.replace(/^(https?:\/\/[^/]+)(\/.*)$/, (_, origin, path) => `${origin}${path.replace(/\/{2,}/g, '/')}`);
+const candidates = (platform.url.includes('{source}')
+  ? (usableSources.length > 0 ? usableSources : allSources).map((item) => ({
+      base: item.base ?? '',
+      url: expand(platform.url, { ...vars, source: item.base ?? '' }),
+    }))
+  : [{ base: null, url: expand(platform.url, vars) }]
+).map((item) => ({ ...item, url: normalizeUrl(item.url) }));
+const sourceUrls = candidates.map((item) => item.url);
 if (sourceUrls.length === 0) {
   throw new Error(`清单 ${service}.toml 没有可用下载源（platforms.${platformKey}.url 引用了 {source} 但未声明 [[sources]]）`);
 }
@@ -373,8 +407,10 @@ if (!dryRun) {
   const hasExpected = Boolean(expected) && !/\{[a-z_]+\}/.test(expected);
 
   let sourceUrl = null;
+  let verified = false;
   const failures = [];
-  for (const url of sourceUrls) {
+  for (const candidate of candidates) {
+    const url = candidate.url;
     try {
       // --connect-timeout：连不上就快速失败换源，不要每次白等两分钟
       run('curl', [
@@ -394,15 +430,48 @@ if (!dryRun) {
       console.warn(`  ⚠ 下载失败，换下一个源：${url}`);
       continue;
     }
-    if (hasExpected) {
-      const actual = sha256File(tarball);
-      if (actual.toLowerCase() !== expected.toLowerCase()) {
+    // 期望哈希：清单平台 sha256 / 版本级 sha256 优先；否则按 checksum_url 抓校验和文件
+    let expectedHash = hasExpected ? expected : null;
+    if (!expectedHash && platform.checksum_url) {
+      try {
+        const checksumUrl = normalizeUrl(
+          expand(platform.checksum_url, candidate.base === null ? vars : { ...vars, source: candidate.base }),
+        );
+        const checksumFile = join(work, 'checksum.txt');
+        run('curl', [
+          '-fSL',
+          '--connect-timeout',
+          '20',
+          '--max-time',
+          '120',
+          '-o',
+          checksumFile,
+          checksumUrl,
+        ]);
+        const parsed = parseChecksumFile(
+          readFileSync(checksumFile, 'utf8'),
+          basename(new URL(url).pathname),
+        );
+        if (!parsed) throw new Error('校验和文件里找不到当前文件名的哈希');
+        expectedHash = parsed;
+      } catch (error) {
         failures.push(
-          `${url} → sha256 不匹配（期望 ${expected.slice(0, 12)}… 实际 ${actual.slice(0, 12)}…）`,
+          `${url} → 取校验和失败：${error.message.split('\n').filter(Boolean).slice(-1)[0] ?? error.message}`,
+        );
+        console.warn(`  ⚠ 校验和获取失败，换下一个源：${url}`);
+        continue;
+      }
+    }
+    if (expectedHash) {
+      const actual = sha256File(tarball);
+      if (actual.toLowerCase() !== expectedHash.toLowerCase()) {
+        failures.push(
+          `${url} → sha256 不匹配（期望 ${expectedHash.slice(0, 12)}… 实际 ${actual.slice(0, 12)}…）`,
         );
         console.warn(`  ⚠ 内容校验失败，换下一个源：${url}`);
         continue;
       }
+      verified = true;
     }
     sourceUrl = url;
     break;
@@ -411,10 +480,10 @@ if (!dryRun) {
     throw new Error(`所有下载源均失败：\n  ${failures.join('\n  ')}`);
   }
   console.log(`  已从 ${sourceUrl} 下载`);
-  if (hasExpected) {
+  if (verified) {
     console.log('  源码 sha256 校验通过');
   } else {
-    console.warn('  ⚠ 清单未提供源码校验和（建议补 checksum_url）');
+    console.warn('  ⚠ 清单未提供可用的源码校验和（建议补 sha256 或 checksum_url）');
   }
 
   console.log('  解压…');
@@ -483,8 +552,10 @@ for (const [key, value] of Object.entries(libVars)) {
   console.log(`    库前缀 ${key}=${value}`);
 }
 const buildVars = { ...vars, ...libVars, src, prefix, jobs: String(safeJobs) };
-if (!dryRun) rmSync(prefix, { recursive: true, force: true });
-mkdirSync(prefix, { recursive: true });
+if (!dryRun) {
+  rmSync(prefix, { recursive: true, force: true });
+  mkdirSync(prefix, { recursive: true });
+}
 
 for (const step of manifest.build.steps) {
   const program = expand(step.program, buildVars);
@@ -542,23 +613,6 @@ const binaryKind = (file) => {
   return null;
 };
 
-/** 必须与宿主保持一致的核心库：glibc / 动态加载器 / libstdc++ / libgcc。 */
-const CORE_SYSTEM_LIBS = [
-  /^libc\.so/,
-  /^libm\.so/,
-  /^libpthread\.so/,
-  /^libdl\.so/,
-  /^librt\.so/,
-  /^libutil\.so/,
-  /^libresolv\.so/,
-  /^libnss_/,
-  /^ld-linux/,
-  /^ld-musl/,
-  /^libgcc_s\.so/,
-  /^libstdc\+\+\.so/,
-];
-const isCoreSystemLib = (name) => CORE_SYSTEM_LIBS.some((pattern) => pattern.test(name));
-
 // ---------------------------------------------------------------- 4. 可重定位：打包运行时库 + 改写 rpath
 
 if (!dryRun) {
@@ -572,6 +626,13 @@ if (!dryRun) {
   const seen = new Set(queue);
   // basename -> 真实来源路径：同名但来自不同目录的库不能静默合并（会 ABI 不匹配）
   const copied = new Map();
+  // 前缀内本就存在的库也先登记：否则「先在 prefix/lib 里、后又遇到同名不同来源的库」
+  // 时 copied 没有记录，会被静默覆盖而不是按同名库冲突报错。
+  for (const existing of walk(libDir)) {
+    if (isSymlink(existing)) continue;
+    const name = basename(existing);
+    if (!copied.has(name)) copied.set(name, realpathSync(existing));
+  }
   // 被复制进 lib/ 的库的原始路径：解析它的 @loader_path / @rpath 依赖时还要看原始所在目录
   // （搬进 lib/ 后 @loader_path 变成 prefix/lib，而它的兄弟库其实还在 Homebrew 目录里）
   const origins = new Map();
@@ -699,7 +760,7 @@ if (!dryRun) {
       // arm64 必须有签名（ad-hoc 即可），否则无法执行
       run('codesign', ['-f', '-s', '-', bin]);
     }
-    console.log(`    已打包 ${copied.size} 个动态库`);
+    console.log(`    已打包 ${copied.size} 个动态库（含前缀自带）`);
 
     // 自检：① @rpath 指向的库必须都在 lib/ 里；② LC_RPATH 只允许 @loader_path 前缀
     for (const bin of [...seen]) {
@@ -721,10 +782,9 @@ if (!dryRun) {
       const bin = queue.shift();
       ensureWritable(bin);
       const lddOut = spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '';
-      for (const line of lddOut.split('\n')) {
-        if (!line.includes('not found')) continue;
-        missing.push(`${bin.replace(`${prefix}/`, '')} → ${line.trim().split(' ')[0]}`);
-      }
+      // 这里**不能**把 `not found` 记进 missing：此刻 rpath 还没被 patchelf 改写，
+      // prefix 自带的库（如 PostgreSQL 的 libpq）本来就还找不到，属于必然现象。
+      // 真正的缺库判定在下方「改写 rpath 之后」的自检里；这里只收集能解析到的依赖。
       const deps = lddOut
         .split('\n')
         .map((line) => line.trim())
@@ -760,7 +820,7 @@ if (!dryRun) {
         bin,
       ]);
     }
-    console.log(`    已打包 ${copied.size} 个动态库`);
+    console.log(`    已打包 ${copied.size} 个动态库（含前缀自带）`);
 
     // 自检：不设 LD_LIBRARY_PATH，直接跑 ldd——只靠各对象自己的 rpath 解析，
     // 这样 rpath 写错（如嵌套目录算错）也能被发现

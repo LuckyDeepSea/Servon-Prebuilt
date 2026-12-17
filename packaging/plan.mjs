@@ -18,6 +18,10 @@ const args = parseArgs();
 
 const MANIFEST_DIR = resolveManifestDir(args);
 const limit = Number(args.limit ?? 2);
+if (!Number.isInteger(limit) || limit < 1) {
+  console.error(`  --limit 必须是正整数（收到：${args.limit}）`);
+  process.exit(1);
+}
 const only = typeof args.services === 'string' ? args.services.split(',').map((s) => s.trim()) : null;
 const indexPath = args.index ? resolve(args.index) : join(ROOT, 'packaging/dist/index.json');
 if (args.index && !existsSync(indexPath)) {

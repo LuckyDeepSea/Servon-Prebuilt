@@ -56,9 +56,17 @@ if (existsSync(assetsDir)) {
     const file = join(assetsDir, dir, 'index.json');
     if (!existsSync(file)) continue;
     const data = JSON.parse(readFileSync(file, 'utf8'));
-    for (const [service, versions] of Object.entries(data.services ?? {})) {
+    if (!data || typeof data !== 'object' || !data.services || typeof data.services !== 'object' || Array.isArray(data.services)) {
+      throw new Error(`本轮索引结构异常（缺少 services 对象）：${file}`);
+    }
+    for (const [service, versions] of Object.entries(data.services)) {
+      if (!Array.isArray(versions)) throw new Error(`本轮索引 ${file} 中 ${service} 的版本列表不是数组`);
       const list = (merged.services[service] ??= []);
-      if (!Array.isArray(versions)) continue;
+      for (const entry of versions) {
+        if (!entry || typeof entry.version !== 'string' || !Array.isArray(entry.artifacts ?? [])) {
+          throw new Error(`本轮索引 ${file} 中 ${service} 的版本条目结构异常`);
+        }
+      }
       for (const entry of versions) {
         const hit = list.find((item) => item.version === entry.version);
         if (!hit) {

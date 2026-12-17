@@ -19,8 +19,9 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       run: |
+        # 只要 readelf（verify.mjs 用 readelf -d 判定 NEEDED / rpath，架构无关）
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends binutils patchelf file
+        sudo apt-get install -y --no-install-recommends binutils
 
     - name: 拉取已发布索引（避免覆盖后丢失历史产物）
       shell: bash

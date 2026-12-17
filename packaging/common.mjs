@@ -49,14 +49,12 @@ export const parseArgs = (argv = process.argv.slice(2)) =>
  * 清单目录解析顺序：
  *   1. 参数 --manifests / 环境变量 SERVON_MANIFESTS
  *   2. packaging/manifests（清单快照）
- *   3. src-tauri/src/manifest/builtin（与应用同仓时）
  */
 export const resolveManifestDir = (args) => {
   const candidates = [
     typeof args.manifests === 'string' ? args.manifests : null,
     process.env.SERVON_MANIFESTS,
     join(ROOT, 'packaging/manifests'),
-    join(ROOT, 'src-tauri/src/manifest/builtin'),
   ].filter(Boolean);
   for (const dir of candidates) {
     if (existsSync(dir)) return dir;
@@ -82,7 +80,6 @@ export const toJsRegex = (pattern, flags = '') => {
   return new RegExp(source.replace(/\(\?P</g, '(?<'), [...extra].join(''));
 };
 
-/** 版本号按段比较（倒序：新的在前）。 */
 /** 版本比较：left < right（缺失段按 0 处理，与 Servon 端 version_less 一致）。 */
 const versionLess = (left, right) => {
   const parse = (value) =>
@@ -130,3 +127,112 @@ export const compareVersionsDesc = (a, b) => {
   }
   return 0;
 };
+
+/** macOS 系统库前缀：不需要随包分发，也不应出现在残留 rpath 里。 */
+export const MACOS_SYSTEM_LIB_PREFIXES = ['/usr/lib/', '/System/', '/Library/Apple/'];
+
+export const isMacosSystemLib = (dep) =>
+  MACOS_SYSTEM_LIB_PREFIXES.some((prefix) => dep.startsWith(prefix));
+
+/** 必须与宿主保持一致的核心库（Linux）：glibc / 动态加载器 / libstdc++ / libgcc。 */
+export const CORE_SYSTEM_LIBS = [
+  /^libc\.so/,
+  /^libm\.so/,
+  /^libpthread\.so/,
+  /^libdl\.so/,
+  /^librt\.so/,
+  /^libutil\.so/,
+  /^libresolv\.so/,
+  /^libnss_/,
+  /^ld-linux/,
+  /^ld-musl/,
+  /^libgcc_s\.so/,
+  /^libstdc\+\+\.so/,
+];
+
+export const isCoreSystemLib = (name) => CORE_SYSTEM_LIBS.some((pattern) => pattern.test(name));
+
+const MACHO_DYLIB_CMDS = new Set([
+  0x0c, // LC_LOAD_DYLIB
+  0x80000018, // LC_LOAD_WEAK_DYLIB
+  0x8000001f, // LC_REEXPORT_DYLIB
+  0x20, // LC_LAZY_LOAD_DYLIB
+  0x80000023, // LC_LOAD_UPWARD_DYLIB
+]);
+const LC_ID_DYLIB = 0x0d;
+const LC_RPATH = 0x8000001c;
+
+function readCString(buf, start, end) {
+  if (start < 0 || start >= buf.length) return null;
+  const limit = Math.min(end, buf.length);
+  let i = start;
+  while (i < limit && buf[i] !== 0) i += 1;
+  return buf.subarray(start, i).toString('utf8');
+}
+
+/**
+ * 解析 Mach-O（含 fat/universal）的依赖列表与 LC_RPATH。
+ *
+ * 纯 JS 实现：`verify.mjs` 在 ubuntu runner 上校验 macOS 产物，那里没有 `otool`；
+ * 顶部再调用 otool 会因为命令不存在被 catch 吞掉，整段依赖检查等于不存在。
+ * 不是 Mach-O 时返回 null。
+ */
+export function parseMachO(buf) {
+  if (buf.length < 28) return null;
+  const slices = [];
+  const beMagic = buf.readUInt32BE(0);
+  if (beMagic === 0xcafebabe || beMagic === 0xcafebabf) {
+    const count = buf.readUInt32BE(4);
+    const fat64 = beMagic === 0xcafebabf;
+    for (let i = 0; i < count; i += 1) {
+      const base = 8 + i * (fat64 ? 32 : 20);
+      if (base + 4 > buf.length) break;
+      const off = fat64 ? Number(buf.readBigUInt64BE(base + 8)) : buf.readUInt32BE(base + 8);
+      const size = fat64 ? Number(buf.readBigUInt64BE(base + 16)) : buf.readUInt32BE(base + 12);
+      if (off + size <= buf.length) slices.push(buf.subarray(off, off + size));
+    }
+  } else {
+    slices.push(buf);
+  }
+  const deps = new Set();
+  const rpaths = new Set();
+  let found = false;
+  for (const slice of slices) {
+    if (slice.length < 28) continue;
+    let is64 = false;
+    let le = true;
+    const magicLE = slice.readUInt32LE(0);
+    if (magicLE === 0xfeedfacf) is64 = true;
+    else if (magicLE === 0xfeedface) is64 = false;
+    else {
+      const magicBE = slice.readUInt32BE(0);
+      if (magicBE === 0xfeedfacf) {
+        is64 = true;
+        le = false;
+      } else if (magicBE === 0xfeedface) {
+        is64 = false;
+        le = false;
+      } else continue;
+    }
+    const u32 = (o) => (le ? slice.readUInt32LE(o) : slice.readUInt32BE(o));
+    const ncmds = u32(16);
+    let off = is64 ? 32 : 28;
+    for (let i = 0; i < ncmds && off + 8 <= slice.length; i += 1) {
+      const cmd = u32(off);
+      const cmdsize = u32(off + 4);
+      if (cmdsize < 8 || off + cmdsize > slice.length) break;
+      if (MACHO_DYLIB_CMDS.has(cmd)) {
+        const name = readCString(slice, off + u32(off + 8), off + cmdsize);
+        if (name) deps.add(name);
+      } else if (cmd === LC_RPATH) {
+        const rp = readCString(slice, off + u32(off + 8), off + cmdsize);
+        if (rp) rpaths.add(rp);
+      } else if (cmd === LC_ID_DYLIB) {
+        // install name，不是依赖
+      }
+      off += cmdsize;
+    }
+    found = true;
+  }
+  return found ? { deps: [...deps], rpaths: [...rpaths] } : null;
+}

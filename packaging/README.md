@@ -9,12 +9,12 @@
 `/Users/deepsea/Dev/Rust/Servon`，与本仓库同级）：只有构建脚本、清单快照与 workflow，
 **不含应用源码**。两者同属一个审计 / 整改范围。
 
-清单目录解析顺序：`--manifests` / `SERVON_MANIFESTS` → `packaging/manifests` → `src-tauri/src/manifest/builtin`。
+清单目录解析顺序：`--manifests` / `SERVON_MANIFESTS` → `packaging/manifests`。
 
 清单有变动时，从应用仓库同步快照：
 
 ```bash
-# 在预构建仓库根目录执行；--from 指向应用仓库的清单目录（默认可自动找到同级签出）
+# 在预构建仓库根目录执行；--from 缺省指向同级应用仓库 ../Servon/src-tauri/src/manifest/builtin
 node packaging/sync-manifests.mjs --from <应用仓库>/src-tauri/src/manifest/builtin
 git commit -am "chore: 同步清单快照"
 ```
@@ -121,17 +121,21 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 1. **索引可匿名下载**——仓库是私有的话 Servon 拉不到，这里会直接暴露；
 2. **sha256 与索引一致**——防上传损坏 / 覆盖错位；
 3. **归档内包含清单声明的每个 bin 角色**——防角色路径错导致「装完找不到可执行文件」；
-4. **依赖自足**（解开归档静态检查）——
-   - Linux：`ldd` 不应有 `not found`；`readelf -d` 的 **RPATH / RUNPATH 只允许 `$ORIGIN` 前缀**
-     （残留 `/opt/homebrew/...` 之类的绝对 rpath 会让用户机上的同名旧库抢先加载）；
-   - macOS：`otool -L` 依赖必须能在包内 `lib/` 或系统库找到，且 **LC_RPATH 只允许 `@loader_path`**。
+4. **依赖自足**（解开归档静态检查，**在 ubuntu publish 上对两个平台都有效**）——
+   - Linux：`readelf -d` 的 `NEEDED` 必须都能在包内 `lib/` 找到，或属于核心系统库
+     （glibc / 动态加载器 / libgcc / libstdc++）；**RPATH / RUNPATH 只允许 `$ORIGIN` 前缀**
+     （残留 `/opt/homebrew/...` 之类的绝对 rpath 会让用户机上的同名旧库抢先加载）。
+     用 `readelf` 而不是 `ldd`：`ldd` 对异架构 ELF（如 arm64）会失败，且会借用 runner
+     宿主机系统库掩盖漏打包；
+   - macOS：用**纯 JS 的 Mach-O 解析**（`common.mjs::parseMachO`，不依赖 `otool`）读取依赖列表与
+     `LC_RPATH`：依赖必须是 `@rpath/` 等相对形式且存在于包内 `lib/`，或属于系统路径
+     （`/usr/lib/`、`/System/`、`/Library/Apple/`）；绝对依赖一律失败；`LC_RPATH` 只允许 `@loader_path`。
+   - 归档中的符号链接不得指向绝对路径。
 
 任何一项不过，publish job 失败（产物已上传，但会收到失败通知）。
 
-**校验工具必须在 publish 环境里安装**：`binutils`（`readelf` / `ldd`）、`patchelf`、`file`。
-`publish` action 会显式 `apt-get install`。工具缺失时 `verify.mjs` **直接报错**，
-不会像早期实现那样「检测不到 patchelf 就跳过整段 ELF 检查」——
-那种写法会让 Linux 产物完全不受校验，且日志看起来一切正常。
+**校验工具必须在 publish 环境里安装**：`binutils`（提供 `readelf`）。`publish` action 显式
+`apt-get install`，工具缺失时 `verify.mjs` **直接报错**而不是静默跳过。
 
 ## 产物自检
 
@@ -211,8 +215,9 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 2. **下载 + 校验**：依次尝试清单声明的**所有源**（跳过 `region = "cn"` 的国内镜像——
    GitHub runner 在境外，国内镜像既慢又可能连不上），单个源失败自动换下一个；
    `curl` 加 30s 连接超时，避免连不上时白等数分钟。校验和也在换源循环里：
-   镜像返回 200 但内容不对（错误页 / 不同文件）时同样换源。清单没有 `sha256` /
-   `checksum_url` 时会告警；
+   镜像返回 200 但内容不对（错误页 / 不同文件）时同样换源。期望哈希优先取平台 `sha256` /
+   版本级 `sha256`，否则按 `checksum_url` 抓取校验和文件（单行裸哈希或 `hash  filename`
+   风格，按文件名匹配）；两者都没有时只告警；
 3. **构建**：按 `build.steps` 执行（`{src}` / `{prefix}` / 版本变量自动展开），装到哨兵前缀；
 4. **可重定位**（关键，也是最容易出错的一步）：
    - 用一个**队列**处理依赖闭包：从前缀里的可执行文件 / 库起步，复制进 `lib/` 的库**同样入队**，
