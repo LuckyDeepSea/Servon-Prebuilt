@@ -66,6 +66,8 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 ## 自动检测最新版本（`plan.mjs`）
 
 读取各清单的 `[latest]` 自动发现配置，直接向官方来源要版本号：
+GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Tags（最多 8 页 / 800 个标签，与应用侧 `discover.rs` 一致）；
+`[latest].json_skip_flag`（PHP 清单为 `museum`）会跳过对应布尔字段为 true 的 JSON 归档条目，其它 JSON 源不受影响。
 
 | 策略 | 覆盖服务 |
 | --- | --- |

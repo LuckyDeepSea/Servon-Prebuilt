@@ -146,25 +146,56 @@ const discoverListing = async (spec) => {
   return extractEntries(spec, html, toJsRegex(spec.pattern, 'g'));
 };
 
-/** GitHub Releases / tags：按正则匹配 tag（兼容 `github_repo` 与 `repo`）。 */
+/**
+ * GitHub Releases / tags：按正则匹配 tag（兼容 `github_repo` 与 `repo`）。
+ * 与应用侧 `manifest/discover.rs` 一致：Releases 最多 2 页（每页 100），
+ * 无 Releases 结果时兜底 Tags 最多 8 页（800 个标签，覆盖到老发行线）。
+ */
 const discoverGithub = async (spec) => {
   const repo = spec.github_repo ?? spec.repo;
   const raw = spec.github_pattern ?? spec.pattern;
   const pattern = raw ? toJsRegex(raw, 'g') : /(?:^|v)(?<version>\d+(?:\.\d+)*)$/;
   const found = new Map();
   const take = (name) => mergeEntries(found, extractEntries(spec, String(name ?? ''), pattern));
+  let releasesError = null;
 
-  try {
-    const releases = JSON.parse(
-      await fetchText(`https://api.github.com/repos/${repo}/releases?per_page=30`),
-    );
+  for (let page = 1; page <= 2; page += 1) {
+    let releases;
+    try {
+      releases = JSON.parse(
+        await fetchText(
+          `https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`,
+        ),
+      );
+    } catch (error) {
+      releasesError = error;
+      break;
+    }
+    if (!Array.isArray(releases) || releases.length === 0) break;
     for (const release of releases) take(release.tag_name);
-  } catch (error) {
-    console.error(`  ⚠ ${repo} releases 不可用（${error.message}），改用 tags`);
+  }
+  if (releasesError) {
+    console.error(`  ⚠ ${repo} releases 不可用（${releasesError.message}），尝试 tags`);
   }
   if (found.size === 0) {
-    const tags = JSON.parse(await fetchText(`https://api.github.com/repos/${repo}/tags?per_page=100`));
-    for (const tag of tags) take(tag.name);
+    let tagsError = null;
+    for (let page = 1; page <= 8; page += 1) {
+      let tags;
+      try {
+        tags = JSON.parse(
+          await fetchText(`https://api.github.com/repos/${repo}/tags?per_page=100&page=${page}`),
+        );
+      } catch (error) {
+        tagsError = error;
+        break;
+      }
+      if (!Array.isArray(tags) || tags.length === 0) break;
+      for (const tag of tags) take(tag.name);
+    }
+    // Releases 与 Tags 均失败时必须向上报错，不能静默当作「该服务无新版本」
+    if (found.size === 0 && (tagsError || releasesError)) {
+      throw tagsError ?? releasesError;
+    }
   }
   return [...found.values()];
 };
@@ -188,6 +219,7 @@ const collectObjects = (value, out = []) => {
 
 /**
  * JSON 接口发现：优先按清单的 `json_field` / `json_sha256`（与 Servon 端一致），
+ * `json_skip_flag` 跳过指定布尔字段为 true 的归档条目（如 php.net museum）；
  * 没声明时兜底为「收集所有字符串按正则抓版本」。
  */
 const discoverJson = async (spec) => {
@@ -198,6 +230,9 @@ const discoverJson = async (spec) => {
   if (spec.json_field) {
     const items = spec.json_key ? [jsonPath(data, spec.json_key)] : collectObjects(data);
     for (const item of items) {
+      // 清单可声明 `json_skip_flag`（PHP 为 `museum`）：该布尔字段为 true 的归档条目跳过，
+      // 未声明的 JSON 源不做额外过滤
+      if (spec.json_skip_flag && jsonPath(item, spec.json_skip_flag) === true) continue;
       const raw = jsonPath(item, spec.json_field);
       if (typeof raw !== 'string') continue;
       const sha = spec.json_sha256 ? jsonPath(item, spec.json_sha256) : undefined;

@@ -376,6 +376,8 @@ github_mode = "merge"
 kind = "json"
 url = "https://www.php.net/releases/index.php?json"
 json_field = "source.0.filename"
+# php.net 用 museum 标记归档旧大版本（3.0.18 / 4.4.9），不能作为构建候选
+json_skip_flag = "museum"
 pattern = 'php-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'
 json_sha256 = "source.0.sha256"
 
