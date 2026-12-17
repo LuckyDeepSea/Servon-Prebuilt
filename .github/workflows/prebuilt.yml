@@ -173,9 +173,9 @@ jobs:
           IN_SERVICES: ${{ github.event.inputs.services }}
           IN_FORCE: ${{ github.event.inputs.force }}
         run: |
-          ARGS=(--lines "$IN_LINES" --per-line "$IN_PER_LINE")
+          ARGS=(--lines="$IN_LINES" --per-line="$IN_PER_LINE")
           if [ -n "$IN_SERVICES" ]; then
-            ARGS+=(--services "$IN_SERVICES")
+            ARGS+=(--services="$IN_SERVICES")
           fi
           if [ "$IN_FORCE" = "true" ]; then
             ARGS+=(--force-build all)

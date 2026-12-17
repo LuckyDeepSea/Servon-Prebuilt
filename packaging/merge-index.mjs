@@ -10,7 +10,7 @@
  *
  * 发布 job 与「从已有 run 的产物手动补发」共用这一份逻辑，避免两边写歪。
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from './common.mjs';
 
@@ -59,7 +59,17 @@ let artifactCount = 0;
 if (existsSync(assetsDir)) {
   for (const dir of readdirSync(assetsDir)) {
     const file = join(assetsDir, dir, 'index.json');
-    if (!existsSync(file)) continue;
+    if (!existsSync(file)) {
+      // 该目录含产物归档却没有 index.json：静默跳过会导致「上传了 tar.gz 但索引未更新」
+      const dirPath = join(assetsDir, dir);
+      const hasArchive = existsSync(dirPath) &&
+        statSync(dirPath).isDirectory() &&
+        readdirSync(dirPath).some((name) => name.endsWith('.tar.gz') || name.endsWith('.zip'));
+      if (hasArchive) {
+        throw new Error(`产物目录缺少 index.json：${dirPath}（构建 job 未写出索引）`);
+      }
+      continue;
+    }
     const data = JSON.parse(readFileSync(file, 'utf8'));
     if (!data || typeof data !== 'object' || !data.services || typeof data.services !== 'object' || Array.isArray(data.services)) {
       throw new Error(`本轮索引结构异常（缺少 services 对象）：${file}`);
@@ -70,6 +80,21 @@ if (existsSync(assetsDir)) {
       for (const entry of versions) {
         if (!entry || typeof entry.version !== 'string' || !Array.isArray(entry.artifacts ?? [])) {
           throw new Error(`本轮索引 ${file} 中 ${service} 的版本条目结构异常`);
+        }
+        for (const artifact of entry.artifacts ?? []) {
+          const valid =
+            artifact &&
+            typeof artifact.os === 'string' &&
+            typeof artifact.arch === 'string' &&
+            ['macos', 'linux', 'windows'].includes(artifact.os) &&
+            ['x86_64', 'aarch64'].includes(artifact.arch) &&
+            typeof artifact.url === 'string' &&
+            /^https?:\/\//.test(artifact.url) &&
+            typeof artifact.sha256 === 'string' &&
+            /^[a-fA-F0-9]{64}$/.test(artifact.sha256);
+          if (!valid) {
+            throw new Error(`本轮索引 ${file} 中 ${service} ${entry.version} 的产物字段不完整或不合法`);
+          }
         }
       }
       for (const entry of versions) {

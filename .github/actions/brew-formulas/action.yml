@@ -37,7 +37,7 @@ runs:
           brew list --formula --versions "$formula" >/dev/null 2>&1 || MISSING="$MISSING $formula"
         done
         if [ -n "$MISSING" ]; then
-          echo "::warning::以下公式未安装成功：$MISSING"
-        else
-          echo "公式校验通过：$FORMULAS"
+          echo "::error::以下公式未安装成功：$MISSING"
+          exit 1
         fi
+        echo "公式校验通过：$FORMULAS"

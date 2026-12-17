@@ -108,9 +108,10 @@ if (BASE_URL) {
 }
 
 if (fresh.length === 0) {
-  console.log('本轮没有新产物，跳过产物校验');
+  // publish job 只在有 tar.gz 时才会调用 verify；assets 下没有任何 index.json 说明产物与索引不一致
+  failures.push('assets 下没有任何产物索引（没有可校验的新产物；请检查构建/合并步骤）');
   for (const note of notes) console.log(`  · ${note}`);
-  process.exit(failures.length > 0 ? 1 : 0);
+  process.exit(1);
 }
 
 // ---------- 3) 逐个下载校验（并发） ----------
@@ -148,6 +149,13 @@ async function checkRelocation(target, artifact) {
     if (!isDarwin && !hasTool('readelf')) {
       return `校验环境缺少 readelf，无法检查 ELF 依赖（应在 publish action 中安装 binutils）`;
     }
+    const resolveInside = (base, rel) => {
+      const resolved = resolve(base, rel);
+      if (resolved !== dir && !resolved.startsWith(`${dir}${sep}`)) {
+        return null;
+      }
+      return resolved;
+    };
 
     for (const { file, symlink } of files) {
       const rel = file.slice(dir.length + 1);
@@ -166,27 +174,56 @@ async function checkRelocation(target, artifact) {
       if (isDarwin) {
         // 纯 JS 解析 Mach-O：publish 跑在 ubuntu 上没有 otool，调 otool 只会被
         // catch 吞成「非 Mach-O」，整段 macOS 依赖/LC_RPATH 检查形同不存在。
+        const header = readFileSync(file).subarray(0, 4);
+        const fileDir = dirname(file);
         const macho = parseMachO(readFileSync(file));
-        if (!macho) continue; // 非 Mach-O（脚本 / 数据文件）
-        for (const dep of macho.deps) {
-          if (isMacosSystemLib(dep)) continue;
-          if (
-            dep.startsWith('@rpath/') ||
-            dep.startsWith('@loader_path/') ||
-            dep.startsWith('@executable_path/')
-          ) {
-            const name = basename(dep);
-            if (!existsSync(join(libDir, name))) {
-              return `${rel} 依赖 ${dep} 在包内 lib/ 中不存在`;
+        if (!macho) {
+          // 已知 Mach-O magic 却解析失败：不能当作「非 Mach-O」跳过
+          if (header.length === 4) {
+            const be = header.readUInt32BE(0);
+            const le = header.readUInt32LE(0);
+            const machoMagic = [0xfeedface, 0xfeedfacf, 0xcafebabe, 0xcafebabf];
+            if (machoMagic.includes(be) || machoMagic.includes(le)) {
+              return `${rel} Mach-O 解析失败（头部损坏或截断）`;
             }
-            continue;
           }
-          return `${rel} 残留构建机绝对依赖：${dep}`;
+          continue; // 非 Mach-O（脚本 / 数据文件）
         }
+        const rpathDirs = [];
         for (const rp of macho.rpaths) {
           if (!rp.startsWith('@loader_path')) {
             return `${rel} 残留构建机 rpath：${rp}`;
           }
+          const suffix = rp === '@loader_path' ? '' : rp.slice('@loader_path/'.length);
+          const resolved = resolveInside(fileDir, suffix);
+          if (!resolved) return `${rel} rpath 越出包根：${rp}`;
+          if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+            return `${rel} LC_RPATH 指向不存在的目录：${rp}`;
+          }
+          rpathDirs.push(resolved);
+        }
+        const locateLib = (name) => {
+          const candidates = [libDir, ...rpathDirs];
+          return candidates.find((candidate) => existsSync(join(candidate, name)));
+        };
+        for (const dep of macho.deps) {
+          if (isMacosSystemLib(dep)) continue;
+          if (dep.startsWith('@rpath/')) {
+            const name = basename(dep);
+            if (!locateLib(name)) {
+              return `${rel} 依赖 ${dep} 在 rpath 解析范围内不存在`;
+            }
+            continue;
+          }
+          if (dep.startsWith('@loader_path/') || dep.startsWith('@executable_path/')) {
+            const prefix = dep.startsWith('@loader_path/') ? '@loader_path/' : '@executable_path/';
+            const resolved = resolveInside(fileDir, dep.slice(prefix.length));
+            if (!resolved || !existsSync(resolved)) {
+              return `${rel} 依赖 ${dep} 解析失败`;
+            }
+            continue;
+          }
+          return `${rel} 残留构建机绝对依赖：${dep}`;
         }
       } else {
         // Linux：用 readelf 做架构无关的静态检查（ldd 对异架构 ELF 会失败，
@@ -213,7 +250,8 @@ async function checkRelocation(target, artifact) {
           if (existsSync(join(libDir, lib)) || isCoreSystemLib(lib)) continue;
           return `${rel} 缺少依赖 ${lib}（包内 lib/ 无且非核心系统库）`;
         }
-        // RPATH / RUNPATH 只允许 $ORIGIN 前缀（构建机绝对路径会在目标机加载到错误库）
+        // RPATH / RUNPATH 只允许 $ORIGIN 前缀，且按对象实际目录解析后必须仍在包内且存在
+        const fileDir = dirname(file);
         for (const line of dynamic.split('\n')) {
           const match = line.match(/\((?:RPATH|RUNPATH)\).*\[(.+)\]/);
           if (!match) continue;
@@ -221,6 +259,14 @@ async function checkRelocation(target, artifact) {
           const absolute = entries.filter((entry) => !entry.startsWith('$ORIGIN'));
           if (absolute.length > 0) {
             return `${rel} 残留构建机 rpath：${absolute.join('、')}`;
+          }
+          for (const entry of entries) {
+            const suffix = entry.slice('$ORIGIN'.length).replace(/^\//, '');
+            const resolved = resolveInside(fileDir, suffix);
+            if (!resolved) return `${rel} rpath 越出包根：${entry}`;
+            if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+              return `${rel} RPATH 指向不存在的目录：${entry}`;
+            }
           }
         }
       }
@@ -249,7 +295,11 @@ const checkOne = async ({ service, version, artifact }) => {
   }
 
   const sha = createHash('sha256').update(readFileSync(target)).digest('hex');
-  if (artifact.sha256 && sha !== artifact.sha256) {
+  if (typeof artifact.sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(artifact.sha256)) {
+    failures.push(`${label}：索引缺少合法的 64 位 sha256`);
+    return;
+  }
+  if (sha.toLowerCase() !== artifact.sha256.toLowerCase()) {
     failures.push(
       `${label}：sha256 不一致（索引 ${artifact.sha256.slice(0, 12)}… / 实际 ${sha.slice(0, 12)}…）`,
     );

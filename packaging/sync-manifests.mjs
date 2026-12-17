@@ -55,8 +55,18 @@ try {
     cpSync(join(from, file), join(tmp, file));
     count += 1;
   }
-  rmSync(to, { recursive: true, force: true });
-  renameSync(tmp, to);
+  // 原子替换：先把旧快照改名备份，替换失败时恢复
+  const backup = `${to}.old-${process.pid}`;
+  rmSync(backup, { recursive: true, force: true });
+  const hadTarget = existsSync(to);
+  if (hadTarget) renameSync(to, backup);
+  try {
+    renameSync(tmp, to);
+  } catch (error) {
+    if (hadTarget && existsSync(backup)) renameSync(backup, to);
+    throw error;
+  }
+  rmSync(backup, { recursive: true, force: true });
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

@@ -259,7 +259,7 @@ id = "cli"
 name = "MySQL 命令行客户端"
 kind = "cli"
 target = "{bin:client}"
-args = ["-h", "{host}", "-P", "{port}", "-u", "{user}", "-p{password}"]
+args = ["-h", "{host}", "-P", "{port}", "-u", "{user}"]
 
 [[db.clients]]
 id = "url"

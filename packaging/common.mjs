@@ -34,16 +34,28 @@ export const BREW_FORMULA = {
 /** macOS 系统自带、不需要 brew 的库（装了反而会盖掉系统版本）。 */
 export const MACOS_SYSTEM_LIBS = new Set(['zlib', 'sqlite3']);
 
-/** 解析 `--key value` / `--flag` 形式的参数。 */
-export const parseArgs = (argv = process.argv.slice(2)) =>
-  Object.fromEntries(
-    argv.reduce((acc, item, index, all) => {
-      if (!item.startsWith('--')) return acc;
-      const next = all[index + 1];
-      acc.push([item.slice(2), next === undefined || next.startsWith('--') ? true : next]);
-      return acc;
-    }, []),
-  );
+/** 解析 `--key value` / `--key=value` / `--flag` 形式的参数（后跟 `--` 视为缺值布尔）。 */
+export const parseArgs = (argv = process.argv.slice(2)) => {
+  const out = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    const item = argv[index];
+    if (!item.startsWith('--')) continue;
+    const body = item.slice(2);
+    const eq = body.indexOf('=');
+    if (eq > 0) {
+      out[body.slice(0, eq)] = body.slice(eq + 1);
+      continue;
+    }
+    const next = argv[index + 1];
+    if (next === undefined || next.startsWith('--')) {
+      out[body] = true;
+    } else {
+      out[body] = next;
+      index += 1;
+    }
+  }
+  return out;
+};
 
 /**
  * 清单目录解析顺序：
@@ -110,24 +122,59 @@ export const resolveBrewFormula = (lib, version, build) => {
   return null;
 };
 
-/** 版本降序比较（供 `sort` 用，最新的在前）。 */
-export const compareVersionsDesc = (a, b) => {
-  const parse = (value) => String(value).split(/[.\-+]/).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
-  const left = parse(a);
-  const right = parse(b);
+/**
+ * 版本号分段：与 Servon 端 compare_versions 一致（数字段按数值、其余按字典序，
+ * 字母数字切换处也分段；缺失段按空字符串 / 0 处理）。
+ */
+const versionChunks = (value) => {
+  const out = [];
+  let current = '';
+  let numeric = false;
+  for (const ch of String(value)) {
+    const isNum = ch >= '0' && ch <= '9';
+    if (current && isNum !== numeric) {
+      out.push(current);
+      current = '';
+    }
+    numeric = isNum;
+    if (/[A-Za-z0-9]/.test(ch)) current += ch;
+    else if (current) {
+      out.push(current);
+      current = '';
+    }
+  }
+  if (current) out.push(current);
+  return out;
+};
+
+/** 版本升序比较，语义对齐 Servon 端 compare_versions。 */
+export const compareVersions = (a, b) => {
+  const left = versionChunks(a);
+  const right = versionChunks(b);
   for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    const l = left[i];
-    const r = right[i];
-    if (l === undefined) return -1;
-    if (r === undefined) return 1;
-    if (typeof l === 'number' && typeof r === 'number') {
-      if (l !== r) return r - l;
-    } else if (String(l) !== String(r)) {
-      return String(r).localeCompare(String(l));
+    const l = left[i] ?? '';
+    const r = right[i] ?? '';
+    if (l === '' && r !== '') {
+      const prerelease = !/^\d/.test(r);
+      return prerelease ? 1 : -1;
+    }
+    if (r === '' && l !== '') {
+      const prerelease = !/^\d/.test(l);
+      return prerelease ? -1 : 1;
+    }
+    if (/^\d+$/.test(l) && /^\d+$/.test(r)) {
+      const ln = Number(l);
+      const rn = Number(r);
+      if (ln !== rn) return ln < rn ? -1 : 1;
+    } else if (l !== r) {
+      return l < r ? -1 : 1;
     }
   }
   return 0;
 };
+
+/** 版本降序比较（供 `sort` 用，最新的在前）。 */
+export const compareVersionsDesc = (a, b) => compareVersions(b, a);
 
 /** macOS 系统库前缀：不需要随包分发，也不应出现在残留 rpath 里。 */
 export const MACOS_SYSTEM_LIB_PREFIXES = ['/usr/lib/', '/System/', '/Library/Apple/'];

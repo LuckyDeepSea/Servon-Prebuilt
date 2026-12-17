@@ -19,16 +19,16 @@ const args = parseArgs();
 const MANIFEST_DIR = resolveManifestDir(args);
 // 按「发行线（major.minor）」选择，而不是全局截断最近 N 个版本：
 // 否则同一发行线连续出补丁时会占满名额、其它仍在维护的发行线完全进不了构建矩阵。
-const lines = Number(args.lines ?? 2);
-if (!Number.isInteger(lines) || lines < 1) {
-  console.error(`  --lines 必须是正整数（收到：${args.lines}）`);
-  process.exit(1);
-}
-const perLine = Number(args['per-line'] ?? 1);
-if (!Number.isInteger(perLine) || perLine < 1) {
-  console.error(`  --per-line 必须是正整数（收到：${args['per-line']}）`);
-  process.exit(1);
-}
+const positiveIntArg = (raw, fallback, name) => {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw.trim())) {
+    console.error(`  --${name} 必须是正整数（收到：${String(raw)}）`);
+    process.exit(1);
+  }
+  return Number(raw.trim());
+};
+const lines = positiveIntArg(args.lines, 2, 'lines');
+const perLine = positiveIntArg(args['per-line'], 1, 'per-line');
 // 清单只读取一次，后续服务过滤、规划与矩阵生成共用同一份解析结果
 const manifests = new Map();
 for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.toml'))) {
@@ -36,6 +36,10 @@ for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.to
   manifests.set(manifest.id, manifest);
 }
 
+if (args.services === true) {
+  console.error('  --services 需要一个逗号分隔的服务列表');
+  process.exit(1);
+}
 const only = typeof args.services === 'string'
   ? args.services.split(',').map((s) => s.trim()).filter(Boolean)
   : null;
@@ -75,10 +79,11 @@ const versionParts = (version) => {
   return { major: parts[0] ?? '', minor: parts[1] ?? '', patch: parts[2] ?? '' };
 };
 
-/** 发行线：major.minor（单段版本回退为自身） */
+/** 发行线：与 Servon 端 line_of 一致（<=2 段取 major；其余取 major.minor） */
 const releaseLine = (version) => {
-  const { major, minor } = versionParts(version);
-  return minor ? `${major}.${minor}` : String(version);
+  const parts = String(version).split('.');
+  if (parts.length <= 2) return parts[0] ?? String(version);
+  return `${parts[0] ?? ''}.${parts[1] ?? ''}`;
 };
 
 /**

@@ -218,7 +218,7 @@ id = "cli"
 name = "redis-cli 命令行客户端"
 kind = "cli"
 target = "{bin:client}"
-args = ["-h", "{host}", "-p", "{port}", "-a", "{password}"]
+args = ["-h", "{host}", "-p", "{port}"]
 
 [[db.clients]]
 id = "url"

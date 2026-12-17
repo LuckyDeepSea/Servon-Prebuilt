@@ -111,9 +111,11 @@ const run = (cmd, cmdArgs, opts = {}) => {
   }
   if (result.status !== 0) {
     // 带上参数（常含被操作的文件路径），否则 "patchelf: open: Permission denied" 看不出是哪个文件
-    throw new Error(
+    const error = new Error(
       `${cmd} ${cmdArgs.join(' ')} 失败（退出码 ${result.status}），以下为输出末尾 60 行：\n${output}`,
     );
+    error.exitCode = result.status;
+    throw error;
   }
   return result.stdout ?? '';
 };
@@ -129,7 +131,10 @@ function parseChecksumFile(text, fileName) {
     .map((line) => line.trim())
     .filter(Boolean);
   if (lines.length === 1) {
-    const parts = lines[0].split(/\s+/).filter(Boolean);
+    const single = lines[0];
+    const bsd = single.match(/^SHA256\s*\((.+?)\)\s*=\s*([a-fA-F0-9]{64})$/i);
+    if (bsd) return basename(bsd[1].trim()) === fileName ? bsd[2] : null;
+    const parts = single.split(/\s+/).filter(Boolean);
     const token = parts[0].replace(/^\*/, '');
     if (!/^[a-fA-F0-9]{64}$/.test(token)) return null;
     // 单行带文件名时也必须匹配当前产物名；只有单 token 才接受裸哈希
@@ -401,10 +406,13 @@ if (missingUrlVars.length > 0) {
     `平台模板 ${platformKey} 的下载地址引用了未提供的变量：${missingUrlVars.join('、')}（在清单 ${service}.toml 的 vars 或 plan.json 里补上）`,
   );
 }
-// 校验和模板的变量缺失只跳过源码校验（产物自身的 sha256 仍会写进索引）
+// 清单显式声明了 sha256 / checksum_url 时，模板变量缺失必须失败：
+// 静默跳过校验会让流水线发布未校验的源码产物
 const missingChecksumVars = missing([platform.sha256, platform.checksum_url].filter(Boolean));
 if (missingChecksumVars.length > 0) {
-  console.warn(`  ⚠ 校验和模板引用了未提供的变量：${missingChecksumVars.join('、')}，跳过源码校验`);
+  throw new Error(
+    `平台模板 ${platformKey} 的校验和引用了未提供的变量：${missingChecksumVars.join('、')}（在清单 ${service}.toml 的 vars 或 plan.json 里补上）`,
+  );
 }
 
 // 候选下载地址：清单声明的所有源依次尝试（与 Servon 端 resolve_urls 一致），
@@ -588,8 +596,10 @@ for (const item of build.probe_prefixes ?? []) {
 const { vars: libVars, missing: missingLibs } = probeLibs(build.requires_libs ?? [], build, version);
 Object.assign(libVars, extraVars);
 if (missingLibs.length > 0) {
-  // 只告警：configure 自己会给出更准确的报错（macOS 的 SDK 头文件探测本就不可靠）
-  console.warn(`  ⚠ 未探测到开发库头文件：${missingLibs.join('、')}（若 configure 失败请补装 *-dev / brew 包）`);
+  // 与应用侧源码构建一致：缺开发库头文件直接失败，不能发布功能不完整的包
+  throw new Error(
+    `未探测到开发库头文件：${missingLibs.join('、')}（请安装对应 *-dev / brew 包；检查 runner 缓存与路径）`,
+  );
 }
 for (const [key, value] of Object.entries(libVars)) {
   console.log(`    库前缀 ${key}=${value}`);
@@ -620,7 +630,7 @@ for (const step of manifest.build.steps) {
     });
   } catch (error) {
     // 清单可声明某步非零退出码不中断；超时 / 信号终止 / 启动失败绝不能按忽略继续
-    if (step.ignore_exit_code && /失败（退出码 \d+）/.test(error.message)) {
+    if (step.ignore_exit_code && typeof error.exitCode === 'number') {
       console.warn(`    ⚠ 步骤失败但清单允许忽略：${error.message.split('\n')[0]}`);
       continue;
     }
@@ -738,22 +748,29 @@ if (!dryRun) {
     const dirs = [dirname(bin)];
     const origin = origins.get(bin);
     if (origin && dirname(origin) !== dirs[0]) dirs.push(dirname(origin));
+    // `@loader_path/...` / `@executable_path/...` 的 rel 是**完整相对文件路径**，
+    // 直接检查 join(dir, rel)；不能再与 basename 拼接第二次
+    const direct = [];
+    for (const prefix of ['@loader_path/', '@executable_path/']) {
+      if (dep.startsWith(prefix)) {
+        const rel = dep.slice(prefix.length);
+        for (const dir of dirs) direct.push(join(dir, rel));
+      }
+    }
+    for (const candidate of direct) {
+      if (existsSync(candidate)) return candidate;
+    }
     const bases = [];
     for (const rp of machORpaths(bin)) {
       if (rp.startsWith('@loader_path')) {
-        for (const dir of dirs) bases.push(join(dir, rp.slice('@loader_path'.length)));
+        const suffix = rp === '@loader_path' ? '' : rp.slice('@loader_path/'.length);
+        for (const dir of dirs) bases.push(join(dir, suffix));
+      } else if (rp.startsWith('@executable_path')) {
+        const suffix = rp === '@executable_path' ? '' : rp.slice('@executable_path/'.length);
+        for (const dir of dirs) bases.push(join(dir, suffix));
       } else {
         bases.push(rp);
       }
-    }
-    // 已复制的 lib/ 副本优先（dirs[0] 是当前目录）；origin 只作补充
-    if (dep.startsWith('@loader_path/')) {
-      const rel = dep.slice('@loader_path/'.length);
-      bases.unshift(...dirs.map((dir) => join(dir, rel)));
-    }
-    if (dep.startsWith('@executable_path/')) {
-      const rel = dep.slice('@executable_path/'.length);
-      bases.unshift(...dirs.map((dir) => join(dir, rel)));
     }
     // 兜底：@rpath 依赖但没有任何 LC_RPATH 时，按所在目录同级找
     for (const dir of dirs) bases.push(dir);
@@ -920,10 +937,13 @@ if (!dryRun) {
 
 // 冒烟检查：产物能否在本机跑起来（只告警不中断——目标机器环境可能不同）
 if (!dryRun) {
-  const roles = { ...(manifest.bin ?? {}), ...(platform.bin ?? {}) };
+  const roles = { ...(manifest.bin ?? {}), ...(platform.bin ?? {}), ...(entry?.bin ?? {}) };
   for (const [role, relPath] of Object.entries(roles)) {
     const binPath = join(prefix, relPath);
-    if (!existsSync(binPath)) continue;
+    if (!existsSync(binPath)) {
+      // 清单声明的可执行角色未产出：必须在打包/上传前失败（否则坏包会覆盖 Release）
+      throw new Error(`构建产物缺少清单声明的 bin 角色：${role} = ${relPath}`);
+    }
     let output = '';
     for (const flag of ['--version', '-v', '-V']) {
       const probe = spawnSync(binPath, [flag], { encoding: 'utf8', timeout: 15000 });
