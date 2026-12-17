@@ -55,7 +55,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | 参数 | 说明 |
 | --- | --- |
 | `--service` / `--version` | 必填：服务 id 与版本号 |
-| `--os` / `--arch` | `darwin` / `linux` / `win32`，`arm64` / `x64` |
+| `--os` / `--arch` | `darwin` / `linux` / `win32`（也接受平台键 `macos` / `windows`，脚本归一化），`arm64` / `x64` |
 | `--plan <文件>` | plan 产出的 JSON（提供模板变量与源码校验和），CI 必传 |
 | `--manifests <目录>` | 清单快照目录（默认 `packaging/manifests`） |
 | `--out <目录>` | 产物目录（默认 `packaging/dist`） |
@@ -69,9 +69,9 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 
 | 策略 | 覆盖服务 |
 | --- | --- |
-| `listing`（目录页 + 正则） | nginx / redis / apache / ruby |
-| `json`（JSON 接口 + 正则） | php（php.net releases） |
-| `github`（Releases，兜底 tags） | memcached |
+| `listing`（目录页 + 正则） | apache / mariadb / nginx / node / postgresql / redis / ruby |
+| `json`（JSON 接口 + 正则） | go / java / php（php.net releases） |
+| `github`（Releases，兜底 tags） | caddy / etcd / meilisearch / memcached / python |
 
 已实测（`node plan.mjs --lines 1 --per-line 1`）：7 个需要源码构建的服务
 （apache / nginx / php / postgresql / redis / ruby / memcached）均能自动发现版本；
@@ -131,7 +131,7 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
    - macOS：用**纯 JS 的 Mach-O 解析**（`common.mjs::parseMachO`，不依赖 `otool`）读取依赖列表与
      `LC_RPATH`：依赖必须是 `@rpath/` 等相对形式且存在于包内 `lib/`，或属于系统路径
      （`/usr/lib/`、`/System/`、`/Library/Apple/`）；绝对依赖一律失败；`LC_RPATH` 只允许 `@loader_path`。
-   - 归档中的符号链接不得指向绝对路径。
+   - 归档中的符号链接不得指向绝对路径；其相对目标解析后必须仍在解压根目录内且目标存在（悬空 / 越界链接判失败）。
 
 任何一项不过，publish job 失败（产物已上传，但会收到失败通知）。
 
@@ -234,9 +234,12 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
      `Permission denied` → 写之前先补属主可写；
    - rpath 按到 `lib/` 的**相对路径**计算：`bin/php` 是 `../lib`，`lib/php/extensions/xxx/*.so` 是 `../../..`。
      写成固定 `@loader_path/../lib` 会让扩展找不到已打包的依赖库；
-   - **删掉构建机的绝对 LC_RPATH**（`install_name_tool -delete_rpath`），再加 `@loader_path/...`：
-     `dyld` 按 rpath 顺序搜索，残留的 Homebrew 路径会排在随包 `lib/` 之前；
-   - 同名库（同 basename）来自不同目录时**直接报错**，不静默取其中一份（会 ABI 不匹配）；
+   - **删掉所有不等于当前目标 `@loader_path/<rel>` 的旧 LC_RPATH**（绝对路径与错误相对深度的
+     `@loader_path/...` 都删掉），再补统一 `wantRpath`：`dyld` 按 rpath 顺序搜索，残留的 Homebrew 路径
+     会排在随包 `lib/` 之前，错误深度也会让嵌套扩展找不到包内 `lib/`；
+   - 同名库（同 basename）来自不同路径且内容不同时**直接报错**，不静默取其中一份（会 ABI 不匹配）；
+     已打包到 `lib/` 的同一文件、字节完全相同的副本，以及构建源码树 `work/src` 内且 `prefix/lib` 已有
+     安装副本的引用（如 ruby 的 `src/libruby.so`）以已安装的 `prefix/lib` 副本为准，不重复打包；
    - macOS 每条处理完立即 **`codesign -f -s -`**（arm64 必须有签名才能执行）；Linux 用 `patchelf --set-rpath`；
    - Windows 不构建（各服务均为官方预编译或清单未声明），无需重定位；
 5. **打包**：统一 `tar.gz` + sha256（bsdtar 在 macOS / Linux 上都自带，解压 zip 也用它）；
@@ -284,6 +287,7 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
   `Cellar` / `opt` / `etc`：`etc` 必须留（`ca-certificates` 的证书包、`openssl` 的配置由
   post_install 写在这里，缺了 TLS 校验失败）；`bin` / `lib` / `include` 等几乎都是指向 Cellar 的
   符号链接，由安装后的 `brew link --overwrite` 重建，不进缓存。
+  预热与构建共用 `.github/actions/brew-formulas` 执行公式安装、link 重建与安装后校验，避免两处脚本漂移。
   Apple Silicon 缓存整个 `/opt/homebrew`（brew 独占）。
   ⚠️ 新增公式时要重新核对它的 post_install 是否往**前缀目录**写真实文件，方法见 `brew-cache` 里的注释。
 
