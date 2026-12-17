@@ -80,7 +80,7 @@ openssl = [
 [[build.steps]]
 label = "配置"
 program = "./configure"
-args = ["--prefix={prefix}", "--enable-so", "--enable-ssl", "--enable-http2", "--with-mpm=event", "--enable-rewrite", "--enable-proxy", "--enable-proxy-fcgi"]
+args = ["--prefix={prefix}", "--enable-so", "--enable-ssl", "--enable-http2", "--with-mpm=event", "--enable-rewrite", "--enable-proxy", "--enable-proxy-fcgi", "--enable-deflate", "--enable-headers", "--enable-expires", "--enable-filter"]
 cwd = "{src}"
 timeout_secs = 900
 
@@ -140,11 +140,13 @@ ServerTokens {{ 'On' if fields.server_tokens else 'Prod' }}
 Timeout {{ fields.timeout }}
 KeepAliveTimeout {{ fields.keep_alive_timeout }}
 
-{% if os == 'windows' %}
-LoadModule mpm_winnt_module modules/mod_mpm_winnt.so
-{% else %}
-LoadModule mpm_event_module modules/mod_mpm_event.so
-{% endif %}
+# MPM 已由 `--with-mpm=event` **静态编译**进 httpd（`httpd -l` 可见 event.c），
+# 不存在 mod_mpm_event.so —— 写 LoadModule 会直接启动失败：
+#   Cannot load modules/mod_mpm_event.so into server (no such file)
+# 本清单只声明 macOS / Linux 平台（无 Windows 平台模板），所以这里没有 Windows 分支。
+# 将来若加 Windows：需在 configure 参数里启用共享 MPM（mod_mpm_winnt 是共享模块，
+# 不是静态编译），并在此处按 os 条件加载 mpm_winnt_module。
+# 注意：模板注释里不要写 Jinja 标签，容易被误认为会被渲染。
 LoadModule authz_core_module modules/mod_authz_core.so
 {% if os != 'windows' %}
 LoadModule unixd_module modules/mod_unixd.so
@@ -161,7 +163,6 @@ LoadModule ssl_module modules/mod_ssl.so
 LoadModule http2_module modules/mod_http2.so
 LoadModule headers_module modules/mod_headers.so
 LoadModule expires_module modules/mod_expires.so
-LoadModule deflate_module modules/mod_deflate.so
 LoadModule autoindex_module modules/mod_autoindex.so
 LoadModule env_module modules/mod_env.so
 LoadModule setenvif_module modules/mod_setenvif.so
