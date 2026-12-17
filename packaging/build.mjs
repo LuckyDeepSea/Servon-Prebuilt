@@ -164,6 +164,12 @@ const sameFile = (a, b) => {
   }
 };
 
+/** 路径是否位于构建源码树 `work/src` 内（构建期残留引用，应以已安装的 prefix 为准） */
+const inSourceTree = (file) => {
+  const rel = relative(src, file);
+  return rel !== '' && !rel.startsWith('..');
+};
+
 /** 内容完全相同（不同路径的构建副本，如 ruby 的 src/libruby.so 与 prefix/lib/libruby.so） */
 const sameContent = (a, b) => {
   try {
@@ -774,7 +780,10 @@ if (!dryRun) {
           known !== undefined &&
           known !== realSource &&
           !sameAsTarget &&
-          !sameContent(known, realSource)
+          !sameContent(known, realSource) &&
+          // 源码树里的构建产物（如 ruby src/libruby.so）以已安装的 prefix/lib 为准：
+          // 安装后 rpath 已改写，构建树副本不会被用户机使用
+          !inSourceTree(realSource)
         ) {
           throw new Error(
             `同名库来源冲突：${name}\n  已打包：${known}\n  又遇到：${realSource}\n` +
@@ -862,7 +871,8 @@ if (!dryRun) {
           knownLinux !== undefined &&
           knownLinux !== realDep &&
           !sameAsTarget &&
-          !(realDep && sameContent(knownLinux, realDep))
+          !(realDep && sameContent(knownLinux, realDep)) &&
+          !(realDep && inSourceTree(realDep))
         ) {
           throw new Error(
             `同名库来源冲突：${name}\n  已打包：${knownLinux}\n  又遇到：${realDep}`,
