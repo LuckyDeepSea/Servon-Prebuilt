@@ -5,8 +5,8 @@
 
 ## 仓库形态
 
-本仓库是**同一个项目的第二个仓库**（另一个是应用仓库 `Servon`，本地路径
-`/Users/deepsea/Dev/Rust/Servon`，与本仓库同级）：只有构建脚本、清单快照与 workflow，
+本仓库是**同一个项目的第二个仓库**（另一个是应用仓库 `Servon`，与本仓库同级的
+`../Servon`）：只有构建脚本、清单快照与 workflow，
 **不含应用源码**。两者同属一个审计 / 整改范围。
 
 清单目录解析顺序：`--manifests` / `SERVON_MANIFESTS` → `packaging/manifests`。
@@ -21,6 +21,7 @@ git commit -am "chore: 同步清单快照"
 
 > 清单是**唯一源**：新增 / 修改清单字段（含 `?if:` 条件参数、`build.requires_libs`）都应先改应用仓库，
 > 再同步到这里。同步后可用 `diff -r packaging/manifests <应用仓库>/src-tauri/src/manifest/builtin` 校验一致。
+> 同步脚本先完整复制到临时目录，再用「旧目录备份 → 新目录替换 → 失败回滚」原子切换，中途失败不会留下半份清单快照。
 
 ## 产物
 
@@ -61,7 +62,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | `--out <目录>` | 产物目录（默认 `packaging/dist`） |
 | `--base-url <前缀>` | **非 dry-run 必填**：写进索引的下载地址前缀 |
 | `--var k=v` | 追加/覆盖模板变量 |
-| `--dry-run` | 只打印计划，不下载 / 不构建 / 不建目录 |
+| `--dry-run` | 跳过下载、解压、构建、可重定位、打包与写索引（不建目录），只打印计划与构建命令；**仍会校验参数 / 模板变量，并执行构建工具预检、overrides 解析和依赖库头文件探测**（缺工具、缺头文件或 brew 公式未安装时同样报错） |
 
 ## 自动检测最新版本（`plan.mjs`）
 
@@ -122,17 +123,21 @@ gh release upload prebuilt index.json --clobber
 publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能装上：
 
 1. **索引可匿名下载**——仓库是私有的话 Servon 拉不到，这里会直接暴露；
-2. **sha256 与索引一致**——防上传损坏 / 覆盖错位；
+2. **sha256 与索引一致**——防上传损坏 / 覆盖错位；索引缺少合法的 64 位 sha256 直接失败；
 3. **归档内包含清单声明的每个 bin 角色**——防角色路径错导致「装完找不到可执行文件」；
 4. **依赖自足**（解开归档静态检查，**在 ubuntu publish 上对两个平台都有效**）——
    - Linux：`readelf -d` 的 `NEEDED` 必须都能在包内 `lib/` 找到，或属于核心系统库
-     （glibc / 动态加载器 / libgcc / libstdc++）；**RPATH / RUNPATH 只允许 `$ORIGIN` 前缀**
+     （glibc / 动态加载器 / libgcc / libstdc++）；**RPATH / RUNPATH 只允许 `$ORIGIN` 前缀**，
+     且按对象实际目录解析后必须仍在包内且目录存在
      （残留 `/opt/homebrew/...` 之类的绝对 rpath 会让用户机上的同名旧库抢先加载）。
      用 `readelf` 而不是 `ldd`：`ldd` 对异架构 ELF（如 arm64）会失败，且会借用 runner
      宿主机系统库掩盖漏打包；
    - macOS：用**纯 JS 的 Mach-O 解析**（`common.mjs::parseMachO`，不依赖 `otool`）读取依赖列表与
-     `LC_RPATH`：依赖必须是 `@rpath/` 等相对形式且存在于包内 `lib/`，或属于系统路径
-     （`/usr/lib/`、`/System/`、`/Library/Apple/`）；绝对依赖一律失败；`LC_RPATH` 只允许 `@loader_path`。
+     `LC_RPATH`：依赖必须是 `@rpath/` / `@loader_path/` / `@executable_path/` 等相对形式且能在包内
+     `lib/` 或自身 rpath 解析范围内找到，或属于系统路径
+     （`/usr/lib/`、`/System/`、`/Library/Apple/`）；绝对依赖一律失败；`LC_RPATH` 只允许 `@loader_path`，
+     且解析后必须在包根内并指向存在的目录；已知 Mach-O magic 但头部损坏 / 截断导致解析失败时直接判失败
+     （不会当成非二进制静默跳过）。
    - 归档中的符号链接不得指向绝对路径；其相对目标解析后必须仍在解压根目录内且目标存在（悬空 / 越界链接判失败）。
 
 任何一项不过，publish job 失败（产物已上传，但会收到失败通知）。
@@ -144,7 +149,7 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 
 构建完成后依次做三件事，任何异常都会在日志里喊出来：
 
-1. **冒烟检查**：对每个 bin 角色跑 `--version` / `-v` / `-V`（只告警，不中断）；
+1. **冒烟检查**：缺少清单声明的任何 bin 角色直接抛错（不打包 / 不写索引）；bin 存在时对每个 bin 角色跑 `--version` / `-v` / `-V`，都没有输出才只告警；
 2. **重定位自检**：macOS 校验 `@rpath/` 指向的库都在 `lib/`；Linux **不设** `LD_LIBRARY_PATH` 直接跑 `ldd`，
    只认各对象自己的 rpath——这样 rpath 算错也会暴露；
 3. **缺库即失败**：重定位后自检仍有缺失就抛错，**不让构建通过**（否则会发布一个装上跑不起来的包）；
@@ -191,7 +196,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 | 输入 | 类型 | 说明 |
 | --- | --- | --- |
 | `services` | string | 构建范围（逗号分隔；留空 = 全部）。已发布的版本默认跳过 |
-| `lines` | string | 每个服务构建最近几个发行线（major.minor，默认 2） |
+| `lines` | string | 每个服务构建最近几个发行线（3 段及以上按 `major.minor`，2 段及以下按 `major`，与 Servon 端 `line_of` 一致；默认 2） |
 | `per_line` | string | 每条发行线构建最新几个版本（默认 1） |
 | `force` | boolean | 忽略已发布索引、把本轮选中的服务全部重编（见「强制重建」） |
 | `macos_x64_runner` / `macos_arm64_runner` | choice | runner 标签 |
@@ -221,7 +226,8 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
    `curl` 加 30s 连接超时，避免连不上时白等数分钟。校验和也在换源循环里：
    镜像返回 200 但内容不对（错误页 / 不同文件）时同样换源。期望哈希优先取平台 `sha256` /
    版本级 `sha256`，否则按 `checksum_url` 抓取校验和文件（单行裸哈希或 `hash  filename`
-   风格，按文件名匹配）；两者都没有时只告警；
+   风格，按文件名匹配）；两者都没有时只告警；若清单显式声明了 `sha256` / `checksum_url`
+   却引用了未提供的模板变量，直接失败（不会静默降级为无校验）；
 3. **构建**：按 `build.steps` 执行（`{src}` / `{prefix}` / 版本变量自动展开），装到哨兵前缀；
 4. **可重定位**（关键，也是最容易出错的一步）：
    - 用一个**队列**处理依赖闭包：从前缀里的可执行文件 / 库起步，复制进 `lib/` 的库**同样入队**，
@@ -254,6 +260,8 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 
    **历史索引结构不合法时 `merge-index.mjs` 直接抛错**（`services` 缺失、为数组、某服务的版本列表
    不是数组）：早期实现会把它当成空索引继续合并，等于一次性抹掉已发布产物（不可逆）。
+   本轮产物目录中含有 `.tar.gz` / `.zip` 却缺少 `index.json`、本轮索引结构异常，或产物缺少合法的
+   `os` / `arch` / `url` / `sha256` 字段时同样直接抛错。
    `publish` action 在拉取阶段也区分「首次发布」与「Release 存在但 index.json 拉取失败」——
    后者直接失败，不会退化成首次发布。
 
@@ -289,7 +297,8 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
   `Cellar` / `opt` / `etc`：`etc` 必须留（`ca-certificates` 的证书包、`openssl` 的配置由
   post_install 写在这里，缺了 TLS 校验失败）；`bin` / `lib` / `include` 等几乎都是指向 Cellar 的
   符号链接，由安装后的 `brew link --overwrite` 重建，不进缓存。
-  预热与构建共用 `.github/actions/brew-formulas` 执行公式安装、link 重建与安装后校验，避免两处脚本漂移。
+  预热与构建共用 `.github/actions/brew-formulas` 执行公式安装、link 重建与安装后校验，避免两处脚本漂移；
+  公式最终未安装成功时 action 直接失败（`exit 1`）。
   Apple Silicon 缓存整个 `/opt/homebrew`（brew 独占）。
   ⚠️ 新增公式时要重新核对它的 post_install 是否往**前缀目录**写真实文件，方法见 `brew-cache` 里的注释。
 
