@@ -5,7 +5,7 @@
  *
  * 用法：
  *   node plan.mjs                       # 输出 JSON 矩阵到 stdout
- *   node plan.mjs --limit 2             # 每个服务最多构建最近 2 个版本
+ *   node plan.mjs --lines 2 --per-line 1  # 每个服务最近 2 条发行线 × 每线最新 1 个版本
  *   node plan.mjs --services redis,php  # 只规划指定服务
  *   node plan.mjs --index dist/index.json   # 已有产物索引（避免重复构建）
  */
@@ -17,9 +17,16 @@ import { ROOT, compareVersionsDesc, parseArgs, resolveManifestDir, toJsRegex } f
 const args = parseArgs();
 
 const MANIFEST_DIR = resolveManifestDir(args);
-const limit = Number(args.limit ?? 2);
-if (!Number.isInteger(limit) || limit < 1) {
-  console.error(`  --limit 必须是正整数（收到：${args.limit}）`);
+// 按「发行线（major.minor）」选择，而不是全局截断最近 N 个版本：
+// 否则同一发行线连续出补丁时会占满名额、其它仍在维护的发行线完全进不了构建矩阵。
+const lines = Number(args.lines ?? 2);
+if (!Number.isInteger(lines) || lines < 1) {
+  console.error(`  --lines 必须是正整数（收到：${args.lines}）`);
+  process.exit(1);
+}
+const perLine = Number(args['per-line'] ?? 1);
+if (!Number.isInteger(perLine) || perLine < 1) {
+  console.error(`  --per-line 必须是正整数（收到：${args['per-line']}）`);
   process.exit(1);
 }
 const only = typeof args.services === 'string'
@@ -64,6 +71,32 @@ const fetchText = async (url) => {
 const versionParts = (version) => {
   const parts = String(version).split('.');
   return { major: parts[0] ?? '', minor: parts[1] ?? '', patch: parts[2] ?? '' };
+};
+
+/** 发行线：major.minor（单段版本回退为自身） */
+const releaseLine = (version) => {
+  const { major, minor } = versionParts(version);
+  return minor ? `${major}.${minor}` : String(version);
+};
+
+/**
+ * 按发行线挑选：按版本降序遍历，最多取前 `lines` 条不同发行线，
+ * 每条发行线最多取前 `perLine` 个版本。
+ */
+const selectByReleaseLines = (entries) => {
+  const buckets = new Map();
+  const orderedLines = [];
+  for (const entry of entries) {
+    const line = releaseLine(entry.version);
+    if (!buckets.has(line)) {
+      if (orderedLines.length >= lines) continue;
+      orderedLines.push(line);
+      buckets.set(line, []);
+    }
+    const bucket = buckets.get(line);
+    if (bucket.length < perLine) bucket.push(entry);
+  }
+  return orderedLines.flatMap((line) => buckets.get(line));
 };
 
 /** 应用清单的 `vars_template`（`{version}` / `{major}` / `{minor}` / `{patch}`）。 */
@@ -265,9 +298,11 @@ for (const file of (await import('node:fs')).readdirSync(MANIFEST_DIR)) {
     continue;
   }
 
-  const entries = (await discoverVersions(manifest.latest))
-    .sort((a, b) => compareVersionsDesc(a.version, b.version))
-    .slice(0, limit);
+  const entries = selectByReleaseLines(
+    (await discoverVersions(manifest.latest)).sort((a, b) =>
+      compareVersionsDesc(a.version, b.version),
+    ),
+  );
   if (entries.length === 0) {
     console.error(`  ⚠ ${id} 未发现任何版本`);
     continue;

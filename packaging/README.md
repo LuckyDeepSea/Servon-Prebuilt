@@ -39,8 +39,8 @@ cd packaging
 npm install
 
 # 自动检测各服务最新版本并生成构建矩阵（CI 的 plan 阶段就是跑这个）
-node plan.mjs --limit 2
-node plan.mjs --services redis,php --limit 1
+node plan.mjs --lines 2 --per-line 1
+node plan.mjs --services redis,php --lines 1 --per-line 1
 
 # 只看计划，不执行
 node build.mjs --service redis --version 8.12.2 --os darwin --arch arm64 --dry-run
@@ -73,7 +73,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | `json`（JSON 接口 + 正则） | php（php.net releases） |
 | `github`（Releases，兜底 tags） | memcached |
 
-已实测（`node plan.mjs --limit 1`）：apache 2.4.72、nginx 1.31.11、php 8.6.0、postgresql 19.0、
+已实测（`node plan.mjs --lines 1 --per-line 1`）：apache 2.4.72、nginx 1.31.11、php 8.6.0、postgresql 19.0、
 redis 8.12.2、ruby 4.0.10、memcached 1.6.47 —— 7 个需要源码构建的服务全部能自动发现。
 
 规划时会跳过**已产出全平台包**的版本（读 `dist/index.json`），避免重复构建。
@@ -188,7 +188,8 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 | 输入 | 类型 | 说明 |
 | --- | --- | --- |
 | `services` | string | 构建范围（逗号分隔；留空 = 全部）。已发布的版本默认跳过 |
-| `limit` | string | 每个服务构建最近几个版本（默认 2） |
+| `lines` | string | 每个服务构建最近几个发行线（major.minor，默认 2） |
+| `per_line` | string | 每条发行线构建最新几个版本（默认 1） |
 | `force` | boolean | 忽略已发布索引、把本轮选中的服务全部重编（见「强制重建」） |
 | `macos_x64_runner` / `macos_arm64_runner` | choice | runner 标签 |
 | `linux_x64_runner` / `linux_arm_runner` | choice | runner 标签 |

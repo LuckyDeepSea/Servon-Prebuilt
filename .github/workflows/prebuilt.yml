@@ -11,10 +11,14 @@ on:
         description: '构建范围：只处理这些服务（逗号分隔；留空=全部）。已发布的版本默认跳过，要重编请勾 force'
         required: false
         default: ''
-      limit:
-        description: '每个服务构建最近几个版本（默认 2）'
+      lines:
+        description: '每个服务构建最近几个发行线（按 major.minor 划分，默认 2）'
         required: false
         default: '2'
+      per_line:
+        description: '每条发行线构建最新几个版本（默认 1）'
+        required: false
+        default: '1'
       force:
         description: '忽略已发布索引，把本轮选中的服务全部重编（含已发布的版本）'
         type: boolean
@@ -164,11 +168,12 @@ jobs:
           LINUX_ARM_RUNNER: ${{ steps.runners.outputs.linux_arm }}
           # 输入一律经 env 传入：直接插进 `run: |` 的 `${{ }}` 会在 shell 解析**之前**展开，
           # 值里的 `"` 能闭合引号并注入 `$( )`——数组只防分词，防不住这个。
-          IN_LIMIT: ${{ github.event.inputs.limit || '2' }}
+          IN_LINES: ${{ github.event.inputs.lines || '2' }}
+          IN_PER_LINE: ${{ github.event.inputs.per_line || '1' }}
           IN_SERVICES: ${{ github.event.inputs.services }}
           IN_FORCE: ${{ github.event.inputs.force }}
         run: |
-          ARGS=(--limit "$IN_LIMIT")
+          ARGS=(--lines "$IN_LINES" --per-line "$IN_PER_LINE")
           if [ -n "$IN_SERVICES" ]; then
             ARGS+=(--services "$IN_SERVICES")
           fi

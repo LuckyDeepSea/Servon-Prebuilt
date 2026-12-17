@@ -48,7 +48,7 @@ https://github.com/LuckyDeepSea/Servon-Prebuilt/releases/download/prebuilt/index
 
 ```bash
 cd packaging && npm ci
-node plan.mjs --limit 2                    # 计划（读已发布索引跳过已构建的平台）
+node plan.mjs --lines 2 --per-line 1        # 计划（最近 2 条发行线 × 每线最新 1 版；读索引跳过已构建平台）
 node build.mjs --service redis --version 8.12.2 --os darwin --arch arm64 --dry-run
 ```
 
