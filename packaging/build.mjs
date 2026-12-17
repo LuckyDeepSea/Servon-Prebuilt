@@ -183,6 +183,21 @@ const sameContent = (a, b) => {
   }
 };
 
+/**
+ * 同名库是否可视为同一份、不构成“来源冲突”：
+ * - 尚未登记（known 为空，后续直接复制）；
+ * - 与已登记来源一致；
+ * - 解析到的就是 prefix/lib/<name> 目标本身（rpath 命中自复制副本）；
+ * - 内容字节完全相同（不同路径的同一构建产物副本）；
+ * - 来自构建源码树 `work/src`（安装后的二进制 rpath 会改写，运行期使用 prefix/lib 副本）。
+ */
+const sameOrBuildCopy = (known, candidate, target) =>
+  known === undefined ||
+  known === candidate ||
+  sameFile(candidate, target) ||
+  sameContent(known, candidate) ||
+  inSourceTree(candidate);
+
 const expand = (input, vars) => String(input).replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? '');
 
 /**
@@ -776,15 +791,7 @@ if (!dryRun) {
         // 这是同一份文件而不是同名冲突：先判 sameFile(source, target) 再判冲突
         const sameAsTarget = sameFile(source, target);
         const known = copied.get(name);
-        if (
-          known !== undefined &&
-          known !== realSource &&
-          !sameAsTarget &&
-          !sameContent(known, realSource) &&
-          // 源码树里的构建产物（如 ruby src/libruby.so）以已安装的 prefix/lib 为准：
-          // 安装后 rpath 已改写，构建树副本不会被用户机使用
-          !inSourceTree(realSource)
-        ) {
+        if (known !== undefined && !sameOrBuildCopy(known, realSource, target)) {
           throw new Error(
             `同名库来源冲突：${name}\n  已打包：${known}\n  又遇到：${realSource}\n` +
               '同一 basename 来自不同目录会在目标机上加载到错误版本，请显式处理后再构建',
@@ -869,10 +876,8 @@ if (!dryRun) {
         const knownLinux = copied.get(name);
         if (
           knownLinux !== undefined &&
-          knownLinux !== realDep &&
-          !sameAsTarget &&
-          !(realDep && sameContent(knownLinux, realDep)) &&
-          !(realDep && inSourceTree(realDep))
+          realDep !== null &&
+          !sameOrBuildCopy(knownLinux, realDep, target)
         ) {
           throw new Error(
             `同名库来源冲突：${name}\n  已打包：${knownLinux}\n  又遇到：${realDep}`,
