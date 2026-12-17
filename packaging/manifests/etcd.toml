@@ -64,6 +64,8 @@ args = [
   "--initial-advertise-peer-urls", "http://127.0.0.1:{port:peer}",
   "--initial-cluster", "servon-{instance}=http://127.0.0.1:{port:peer}",
   "--log-level", "{field:log_level}",
+  "--auto-compaction-retention", "{field:auto_compaction_retention}",
+  "--quota-backend-bytes", "{field:quota_backend_bytes}",
 ]
 ready_timeout_secs = 30
 grace_secs = 10
@@ -94,6 +96,22 @@ options = [
   { value = "warn", label = "warn" },
   { value = "error", label = "error" },
 ]
+
+[[config.fields]]
+key = "auto_compaction_retention"
+label = "自动压缩保留"
+field_type = "string"
+default = "0"
+description = "历史版本保留时长：0 = 关闭自动压缩；数字表示小时（如 1），也可写 1h / 30m"
+
+[[config.fields]]
+key = "quota_backend_bytes"
+label = "后端存储配额"
+field_type = "number"
+default = 2147483648
+min = 1048576
+unit = "字节"
+description = "etcd 数据文件上限，默认 2GB（2147483648）"
 
 [db]
 engine = "etcd"

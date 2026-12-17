@@ -74,6 +74,11 @@ template = '''
 # Servon 托管配置：MongoDB {{ version }} · 实例 {{ instance }}
 storage:
   dbPath: "{{ paths.data }}"
+{% if fields.cache_size_gb > 0 %}
+  wiredTiger:
+    engineConfig:
+      cacheSizeGB: {{ fields.cache_size_gb }}
+{% endif %}
 systemLog:
   destination: stdout
   logAppend: false
@@ -122,6 +127,17 @@ default = 100
 min = 0
 max = 60000
 unit = "毫秒"
+
+[[config.fields]]
+key = "cache_size_gb"
+label = "WiredTiger 缓存上限"
+field_type = "number"
+default = 0
+min = 0
+max = 1024
+step = 0.25
+unit = "GB"
+description = "0 = 使用 MongoDB 自动值（约 50% 内存 - 1GB）；可填 0.5 / 2 等"
 
 [db]
 engine = "mongodb"

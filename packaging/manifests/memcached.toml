@@ -76,7 +76,7 @@ timeout_secs = 600
 
 [start]
 program = "{bin:server}"
-args = ["-p", "{port:client}", "-l", "127.0.0.1", "-U", "0", "-m", "{field:max_memory_mb}", "-c", "{field:max_connections}", "-v"]
+args = ["-p", "{port:client}", "-l", "127.0.0.1", "-U", "0", "-m", "{field:max_memory_mb}", "-c", "{field:max_connections}", "-t", "{field:threads}", "-v"]
 ready_timeout_secs = 20
 grace_secs = 5
 
@@ -110,6 +110,15 @@ field_type = "number"
 default = 1024
 min = 16
 max = 100000
+
+[[config.fields]]
+key = "threads"
+label = "工作线程数"
+field_type = "number"
+default = 4
+min = 1
+max = 128
+description = "处理请求的线程数；一般设为 CPU 核数或更高"
 
 [latest]
 kind = "github"

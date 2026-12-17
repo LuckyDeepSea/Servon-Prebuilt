@@ -108,8 +108,8 @@ redis 8.12.2、ruby 4.0.10、memcached 1.6.47 —— 7 个需要源码构建的�
 
 ```bash
 gh run download <RUN_ID> -p 'prebuilt-*' -D assets   # 每个 artifact 一个目录
-gh release download prebuilt -p index.json -D existing 2>/dev/null || true
-node packaging/merge-index.mjs                        # 与 workflow 同一份合并逻辑
+gh release download prebuilt -p index.json -D existing   # 首次发布才加 --allow-missing-existing
+node packaging/merge-index.mjs                        # 与 workflow 同一份合并逻辑（缺历史索引默认失败）
 gh release upload prebuilt assets/*/*.tar.gz --clobber
 gh release upload prebuilt index.json --clobber
 ```

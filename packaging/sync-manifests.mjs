@@ -19,7 +19,12 @@ const value = (name, fallback) => {
 const from = resolve(
   value('from', join(ROOT, '..', 'Servon/src-tauri/src/manifest/builtin')),
 );
-const to = resolve(value('to', join(ROOT, 'packaging/manifests')));
+const defaultTo = join(ROOT, 'packaging/manifests');
+const to = resolve(value('to', defaultTo));
+if (to !== defaultTo) {
+  console.error(`--to 只能指向仓库内的 packaging/manifests（收到：${to}）`);
+  process.exit(1);
+}
 
 if (!existsSync(from)) {
   console.error(`源目录不存在：${from}（用 --from 指定应用仓库的 manifest/builtin）`);

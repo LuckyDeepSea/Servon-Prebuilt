@@ -34,20 +34,30 @@ runs:
         # 区分「Release 不存在」（首次发布，正常）与「Release 存在但 index.json 缺失」
         # （上传中断 / 被误删）——后者若按首次发布继续，会用「只剩本轮」的索引
         # 覆盖历史，丢掉其它平台的全部条目。
-        if gh release view prebuilt >/dev/null 2>&1; then
+        rm -f .first-release
+        if gh api "repos/$GH_REPO/releases/tags/prebuilt" >/dev/null 2>release.err; then
           if gh release download prebuilt -p index.json -D existing 2>download.err; then
             echo "已拉取历史索引"
           else
             echo "::error::Release 存在但 index.json 拉取失败：$(cat download.err)"
             exit 1
           fi
-        else
+        elif grep -qiE 'HTTP 404|Not Found' release.err; then
+          touch .first-release
           echo "::notice::尚无 prebuilt Release（首次发布），本次只发布本轮产物"
+        else
+          echo "::error::查询 Release 失败（不能当作首次发布覆盖历史索引）：$(cat release.err)"
+          exit 1
         fi
 
     - name: 合并索引（已发布 + 本次构建）
       shell: bash
-      run: node packaging/merge-index.mjs
+      run: |
+        if [ -f .first-release ]; then
+          node packaging/merge-index.mjs --allow-missing-existing
+        else
+          node packaging/merge-index.mjs
+        fi
 
     - name: 发布到 Release
       shell: bash
@@ -63,7 +73,9 @@ runs:
           exit 1
         fi
 
-        gh release view prebuilt >/dev/null 2>&1 || gh release create prebuilt --title "Servon 预编译包" --notes "自动构建的免编译安装包与版本索引"
+        if [ -f .first-release ]; then
+          gh release create prebuilt --title "Servon 预编译包" --notes "自动构建的免编译安装包与版本索引"
+        fi
 
         # 先传产物、最后传索引：中途失败时不会发布一个指向缺失产物的索引（用户会拿到 404）。
         # 代价是重建同平台产物时，短暂窗口内旧索引的 sha256 与新文件不符——比重建少见得多。

@@ -87,6 +87,9 @@ max_connections = {{ fields.max_connections }}
 innodb_buffer_pool_size = {{ fields.innodb_buffer_pool_size }}
 slow_query_log = {{ 'ON' if fields.slow_query_log else 'OFF' }}
 long_query_time = {{ fields.long_query_time }}
+max_allowed_packet = {{ fields.max_allowed_packet }}
+wait_timeout = {{ fields.wait_timeout }}
+innodb_flush_log_at_trx_commit = {{ fields.innodb_flush_log_at_trx_commit }}
 skip-name-resolve
 
 [client]
@@ -147,6 +150,34 @@ default = 2
 min = 0
 max = 3600
 unit = "秒"
+
+[[config.fields]]
+key = "max_allowed_packet"
+label = "最大数据包"
+field_type = "string"
+default = "16M"
+description = "单个 SQL / 结果包上限（如 64M），大字段导入时按需调大"
+
+[[config.fields]]
+key = "wait_timeout"
+label = "空闲连接超时"
+field_type = "number"
+default = 28800
+min = 1
+max = 31536000
+unit = "秒"
+description = "非交互连接空闲多久后被服务端关闭（默认 8 小时）"
+
+[[config.fields]]
+key = "innodb_flush_log_at_trx_commit"
+label = "事务日志刷盘策略"
+field_type = "select"
+default = "1"
+options = [
+  { value = "0", label = "0 · 最快（可能丢 1 秒数据）" },
+  { value = "1", label = "1 · 最安全（默认）" },
+  { value = "2", label = "2 · 折中" },
+]
 
 [db]
 engine = "mariadb"

@@ -45,8 +45,13 @@ if (existsSync(existing)) {
     }
     merged.services[service] = JSON.parse(JSON.stringify(versions));
   }
+} else if (args['allow-missing-existing']) {
+  console.warn(`  ⚠ 显式允许缺失历史索引（${existing}），本次只发布本轮产物`);
 } else {
-  console.warn(`  ⚠ 没有历史索引（${existing}），本次只发布本轮产物`);
+  throw new Error(
+    `历史索引不存在：${existing}。首次发布必须显式传 --allow-missing-existing，` +
+      '否则拉取失败（网络 / 权限 / 路径错）会被当成首次发布而覆盖历史索引',
+  );
 }
 
 // 2) 再让本轮构建覆盖同服务同版本同平台

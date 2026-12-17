@@ -67,7 +67,7 @@ status = "stable"
 
 [build]
 requires = ["cc", "make", "apr-1-config", "apu-1-config"]
-requires_libs = ["openssl/opensslv.h", "pcre2.h", "apr-1.0/apr.h", "nghttp2/nghttp2.h"]
+requires_libs = ["openssl/opensslv.h", "pcre2.h", "apr-1.0/apr.h", "nghttp2/nghttp2.h", "zlib.h"]
 notes = "源码构建需要 APR / APR-Util / PCRE2 开发库；这是扩展槽位，MVP 阶段建议优先使用 Nginx 或 Caddy"
 
 # 较新版本支持 OpenSSL 4，更老版本用 @3
@@ -80,7 +80,7 @@ openssl = [
 [[build.steps]]
 label = "配置"
 program = "./configure"
-args = ["--prefix={prefix}", "--enable-so", "--enable-ssl", "--enable-http2", "--with-mpm=event", "--enable-rewrite", "--enable-proxy", "--enable-proxy-fcgi", "--enable-deflate", "--enable-headers", "--enable-expires", "--enable-filter"]
+args = ["--prefix={prefix}", "--enable-so", "--enable-ssl", "--enable-http2", "--with-mpm=event", "--enable-rewrite", "--enable-proxy", "--enable-proxy-fcgi", "--enable-deflate", "?if:zlib_prefix:--with-z={zlib_prefix}", "--enable-headers", "--enable-expires", "--enable-filter"]
 cwd = "{src}"
 timeout_secs = 900
 

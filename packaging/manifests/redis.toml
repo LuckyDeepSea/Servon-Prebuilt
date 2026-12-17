@@ -101,8 +101,16 @@ bind 127.0.0.1
 port {{ ports.client }}
 dir {{ paths.data }}
 dbfilename dump.rdb
+{% if fields.save %}
 save {{ fields.save }}
+{% else %}
+save ""
+{% endif %}
 appendonly {{ 'yes' if fields.appendonly else 'no' }}
+appendfsync {{ fields.appendfsync }}
+timeout {{ fields.timeout }}
+maxclients {{ fields.maxclients }}
+loglevel {{ fields.loglevel }}
 maxmemory {{ fields.maxmemory }}
 maxmemory-policy {{ fields.maxmemory_policy }}
 databases {{ fields.databases }}
@@ -148,6 +156,47 @@ field_type = "boolean"
 default = false
 
 [[config.fields]]
+key = "appendfsync"
+label = "AOF 刷盘策略"
+field_type = "select"
+default = "everysec"
+options = [
+  { value = "always", label = "always（每条写入都刷盘，最安全最慢）" },
+  { value = "everysec", label = "everysec（每秒刷盘，默认）" },
+  { value = "no", label = "no（交给操作系统，最快）" },
+]
+
+[[config.fields]]
+key = "timeout"
+label = "空闲连接超时"
+field_type = "number"
+default = 0
+min = 0
+max = 86400
+unit = "秒"
+description = "0 = 不关闭空闲连接"
+
+[[config.fields]]
+key = "maxclients"
+label = "最大客户端连接数"
+field_type = "number"
+default = 10000
+min = 1
+max = 1000000
+
+[[config.fields]]
+key = "loglevel"
+label = "日志级别"
+field_type = "select"
+default = "notice"
+options = [
+  { value = "debug", label = "debug" },
+  { value = "verbose", label = "verbose" },
+  { value = "notice", label = "notice（默认）" },
+  { value = "warning", label = "warning" },
+]
+
+[[config.fields]]
 key = "databases"
 label = "数据库数量"
 field_type = "number"
@@ -159,6 +208,7 @@ restart = "restart"
 [db]
 engine = "redis"
 superuser = "default"
+password_editable = true
 client = "client"
 connection_template = "redis://:{password}@{host}:{port}"
 default_databases = ["0"]

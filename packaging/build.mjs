@@ -66,12 +66,16 @@ if (!service || !version) {
   process.exit(1);
 }
 
+// `--os` 同时接受平台键写法（macos/windows）与 Node 平台名（darwin/win32）：
+// 之前传 `--os macos` 时 PLATFORM.os 正确但重定位分支只认原始 os === 'darwin'，
+// 整段依赖收集 / rpath 改写 / 自检会被静默跳过。
+const osFamily = os === 'macos' ? 'darwin' : os === 'windows' ? 'win32' : os;
 // 统一用 tar.gz：Servon 的解压器在 Windows 上同样支持，省掉 zip 依赖
 const PLATFORM = {
   darwin: { os: 'macos', archive: 'tar.gz' },
   linux: { os: 'linux', archive: 'tar.gz' },
   win32: { os: 'windows', archive: 'tar.gz' },
-}[os] ?? { os, archive: 'tar.gz' };
+}[osFamily] ?? { os, archive: 'tar.gz' };
 const ARCH = arch === 'arm64' ? 'aarch64' : arch === 'x64' ? 'x86_64' : arch;
 const platformKey = `${PLATFORM.os}-${ARCH}`;
 
@@ -124,8 +128,12 @@ function parseChecksumFile(text, fileName) {
     .map((line) => line.trim())
     .filter(Boolean);
   if (lines.length === 1) {
-    const token = lines[0].split(/\s+/)[0].replace(/^\*/, '');
-    if (/^[a-fA-F0-9]{64}$/.test(token)) return token;
+    const parts = lines[0].split(/\s+/).filter(Boolean);
+    const token = parts[0].replace(/^\*/, '');
+    if (!/^[a-fA-F0-9]{64}$/.test(token)) return null;
+    // 单行带文件名时也必须匹配当前产物名；只有单 token 才接受裸哈希
+    if (parts.length === 1) return token;
+    return basename(parts.slice(1).join(' ').replace(/^\*/, '')) === fileName ? token : null;
   }
   for (const line of lines) {
     const bsd = line.match(/^SHA256\s*\((.+?)\)\s*=\s*([a-fA-F0-9]{64})$/i);
@@ -432,7 +440,7 @@ if (!dryRun) {
     }
     // 期望哈希：清单平台 sha256 / 版本级 sha256 优先；否则按 checksum_url 抓校验和文件
     let expectedHash = hasExpected ? expected : null;
-    if (!expectedHash && platform.checksum_url) {
+    if (!expectedHash && platform.checksum_url && missingChecksumVars.length === 0) {
       try {
         const checksumUrl = normalizeUrl(
           expand(platform.checksum_url, candidate.base === null ? vars : { ...vars, source: candidate.base }),
@@ -567,14 +575,17 @@ for (const step of manifest.build.steps) {
   try {
     // 清单声明的 timeout_secs 必须真正生效：否则某步卡死会一直占着 runner
     // 直到 job 级 timeout-minutes 被杀，日志里看不出是哪一步
+    const stepEnv = Object.fromEntries(
+      Object.entries(step.env ?? {}).map(([key, value]) => [key, expand(String(value), buildVars)]),
+    );
     run(program, stepArgs, {
       cwd,
-      env: { ...process.env, ...(step.env ?? {}) },
+      env: { ...process.env, ...stepEnv },
       ...(step.timeout_secs ? { timeout: step.timeout_secs * 1000 } : {}),
     });
   } catch (error) {
-    // 清单可声明某步失败不中断（如可选步骤）
-    if (step.ignore_exit_code) {
+    // 清单可声明某步非零退出码不中断；超时 / 信号终止 / 启动失败绝不能按忽略继续
+    if (step.ignore_exit_code && /失败（退出码 \d+）/.test(error.message)) {
       console.warn(`    ⚠ 步骤失败但清单允许忽略：${error.message.split('\n')[0]}`);
       continue;
     }
@@ -596,8 +607,24 @@ const isSymlink = (file) => {
  * 目标文件（.o）、静态库（.a）、core dump 等 patchelf / install_name_tool 都不支持
  * （patchelf 会报 `wrong ELF type`）。
  */
+const captureChecked = (cmd, args, label) => {
+  const result = spawnSync(cmd, args, { encoding: 'utf8' });
+  if (result.error || result.status !== 0) {
+    const detail = (result.stderr || result.error?.message || `退出码 ${result.status}`).trim().split('\n').slice(-2).join(' | ');
+    throw new Error(`${label} 失败（${cmd}）：${detail}`);
+  }
+  return result.stdout ?? '';
+};
+
+const cleanLddEnv = () => {
+  const env = { ...process.env };
+  delete env.LD_LIBRARY_PATH;
+  delete env.LD_PRELOAD;
+  return env;
+};
+
 const binaryKind = (file) => {
-  const out = spawnSync('file', ['-b', file], { encoding: 'utf8' }).stdout ?? '';
+  const out = captureChecked('file', ['-b', file], `识别二进制类型 ${file}`);
   if (out.includes('ELF')) {
     if (out.includes('relocatable')) return null;
     if (out.includes('shared object')) return 'shared';
@@ -629,9 +656,13 @@ if (!dryRun) {
   // 前缀内本就存在的库也先登记：否则「先在 prefix/lib 里、后又遇到同名不同来源的库」
   // 时 copied 没有记录，会被静默覆盖而不是按同名库冲突报错。
   for (const existing of walk(libDir)) {
-    if (isSymlink(existing)) continue;
     const name = basename(existing);
-    if (!copied.has(name)) copied.set(name, realpathSync(existing));
+    if (copied.has(name)) continue;
+    try {
+      copied.set(name, realpathSync(existing));
+    } catch {
+      // 悬空链接等：保持未登记，由后续依赖/自检暴露
+    }
   }
   // 被复制进 lib/ 的库的原始路径：解析它的 @loader_path / @rpath 依赖时还要看原始所在目录
   // （搬进 lib/ 后 @loader_path 变成 prefix/lib，而它的兄弟库其实还在 Homebrew 目录里）
@@ -645,7 +676,7 @@ if (!dryRun) {
 
   /** 读取 Mach-O 的 LC_RPATH 列表（用于解析 @rpath 依赖）。 */
   const machORpaths = (bin) =>
-    (spawnSync('otool', ['-l', bin], { encoding: 'utf8' }).stdout ?? '')
+    captureChecked('otool', ['-l', bin], `读取 LC_RPATH ${bin}`)
       .split('\n')
       // `     path /usr/local/opt/icu4c@79/lib (offset 12)` —— 用正则取，路径含空格也不会断
       .map((line) => line.trim().match(/^path (.+?)\s+\(offset \d+\)$/)?.[1] ?? '')
@@ -653,7 +684,7 @@ if (!dryRun) {
 
   /** 读取 Mach-O 的依赖列表（`otool -L`，首行是文件自身）。 */
   const machODeps = (bin) =>
-    (spawnSync('otool', ['-L', bin], { encoding: 'utf8' }).stdout ?? '')
+    captureChecked('otool', ['-L', bin], `读取依赖列表 ${bin}`)
       .split('\n')
       .slice(1)
       // `\t@rpath/libfoo.dylib (compatibility version 1.0.0, current version 1.0.0)`
@@ -700,7 +731,7 @@ if (!dryRun) {
 
   const missing = [];
 
-  if (os === 'darwin') {
+  if (osFamily === 'darwin') {
     console.log('  收集动态库并改写 install_name…');
     while (queue.length > 0) {
       const bin = queue.shift();
@@ -720,19 +751,24 @@ if (!dryRun) {
           missing.push(`${bin.replace(`${prefix}/`, '')} → ${dep}`);
           continue;
         }
+        const realSource = realpathSync(source);
+        // 依赖经 `@rpath`/`@loader_path` 命中 prefix/lib 里**自己刚复制出的那份**时，
+        // realpath 是 lib/<name>（与 copied 里记录的原始 Cellar/系统来源不同），
+        // 这是同一份文件而不是同名冲突：先判 sameFile(source, target) 再判冲突
+        const sameAsTarget = sameFile(source, target);
         const known = copied.get(name);
-        if (known !== undefined && known !== realpathSync(source)) {
+        if (known !== undefined && known !== realSource && !sameAsTarget) {
           throw new Error(
-            `同名库来源冲突：${name}\n  已打包：${known}\n  又遇到：${realpathSync(source)}\n` +
+            `同名库来源冲突：${name}\n  已打包：${known}\n  又遇到：${realSource}\n` +
               '同一 basename 来自不同目录会在目标机上加载到错误版本，请显式处理后再构建',
           );
         }
-        if (known === undefined && !sameFile(source, target)) {
+        if (known === undefined && !sameAsTarget) {
           // 必须复制**真实文件**：ldd / otool 报的路径常是符号链接（如 libcrypt.so.1），
           // 默认复制会把链接原样带走（指向构建机绝对路径，用户机器上没有）。
           // 不能靠 cpSync 的 dereference 选项——Node 26 上它对符号链接会抛
           // ERR_FS_EISDIR（"cannot copy a directory"），改用 realpathSync 先解链。
-          const real = realpathSync(source);
+          const real = realSource;
           cpSync(real, target);
           copied.set(name, real);
           origins.set(target, real);
@@ -749,8 +785,10 @@ if (!dryRun) {
       // 先删掉所有非 @loader_path 的 LC_RPATH（构建机的 Homebrew 绝对路径）。
       // dyld 按 LC_RPATH 顺序搜索，残留的 /opt/homebrew/lib 会排在随包 lib/ 之前，
       // 用户机上若装了同名旧库就会加载到错误版本——自检（只查 basename 是否在 lib/）发现不了。
+      // 不在正确 @loader_path 相对深度的旧 rpath（含绝对路径与错误的 loader_path）都删掉，
+      // 再补统一 wantRpath：否则嵌套扩展里错误深度的 @loader_path/../lib 也会通过前缀检查
       for (const rp of machORpaths(bin)) {
-        if (!rp.startsWith('@loader_path')) {
+        if (rp !== wantRpath) {
           run('install_name_tool', ['-delete_rpath', rp, bin]);
         }
       }
@@ -776,12 +814,12 @@ if (!dryRun) {
         }
       }
     }
-  } else if (os === 'linux') {
+  } else if (osFamily === 'linux') {
     console.log('  收集动态库并改写 rpath…');
     while (queue.length > 0) {
       const bin = queue.shift();
       ensureWritable(bin);
-      const lddOut = spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '';
+      const lddOut = captureChecked('ldd', [bin], `解析依赖 ${bin}`);
       // 这里**不能**把 `not found` 记进 missing：此刻 rpath 还没被 patchelf 改写，
       // prefix 自带的库（如 PostgreSQL 的 libpq）本来就还找不到，属于必然现象。
       // 真正的缺库判定在下方「改写 rpath 之后」的自检里；这里只收集能解析到的依赖。
@@ -797,16 +835,19 @@ if (!dryRun) {
       for (const dep of deps) {
         const name = basename(dep);
         const target = join(libDir, name);
+        // 已打包到 lib/ 的同一文件（rpath 命中自复制副本）不算冲突
+        const sameAsTarget = sameFile(dep, target);
+        const realDep = existsSync(dep) ? realpathSync(dep) : null;
         // 前缀内部已安装到 lib/ 的库（libpq.so.5 等）不能重复复制
         const knownLinux = copied.get(name);
-        if (knownLinux !== undefined && knownLinux !== realpathSync(dep)) {
+        if (knownLinux !== undefined && knownLinux !== realDep && !sameAsTarget) {
           throw new Error(
-            `同名库来源冲突：${name}\n  已打包：${knownLinux}\n  又遇到：${realpathSync(dep)}`,
+            `同名库来源冲突：${name}\n  已打包：${knownLinux}\n  又遇到：${realDep}`,
           );
         }
-        if (knownLinux === undefined && existsSync(dep) && !sameFile(dep, target)) {
+        if (knownLinux === undefined && existsSync(dep) && !sameAsTarget) {
           // 同上：先 realpathSync 再复制，避免把符号链接带进 lib/
-          const real = realpathSync(dep);
+          const real = realDep;
           cpSync(real, target);
           copied.set(name, real);
           enqueue(target);
@@ -825,7 +866,11 @@ if (!dryRun) {
     // 自检：不设 LD_LIBRARY_PATH，直接跑 ldd——只靠各对象自己的 rpath 解析，
     // 这样 rpath 写错（如嵌套目录算错）也能被发现
     for (const bin of [...seen]) {
-      const out = spawnSync('ldd', [bin], { encoding: 'utf8' }).stdout ?? '';
+      const lddCheck = spawnSync('ldd', [bin], { encoding: 'utf8', env: cleanLddEnv() });
+      if (lddCheck.error || (lddCheck.status !== 0 && !(lddCheck.stderr ?? '').includes('not a dynamic executable'))) {
+        throw new Error(`自检 ldd ${bin} 失败：${(lddCheck.error?.message ?? lddCheck.stderr ?? `退出码 ${lddCheck.status}`).trim().split('\n').slice(-2).join(' | ')}`);
+      }
+      const out = lddCheck.stdout ?? '';
       for (const line of out.split('\n')) {
         if (!line.includes('not found')) continue;
         missing.push(`${bin.replace(`${prefix}/`, '')} → ${line.trim().split(' ')[0]}`);
@@ -888,7 +933,7 @@ target.artifacts = (target.artifacts ?? []).filter(
 );
 // Linux 产物记录构建机的 glibc：Servon 端会在安装前比对，本机更低时直接拒绝
 let minGlibc;
-if (os === 'linux' && !dryRun) {
+if (osFamily === 'linux' && !dryRun) {
   const probe = spawnSync('getconf', ['GNU_LIBC_VERSION'], { encoding: 'utf8' });
   const value = (probe.stdout ?? '').trim().split(/\s+/).pop();
   if (probe.status === 0 && /^\d+(\.\d+)*$/.test(value ?? '')) minGlibc = value;

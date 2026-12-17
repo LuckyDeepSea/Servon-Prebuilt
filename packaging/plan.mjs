@@ -9,7 +9,7 @@
  *   node plan.mjs --services redis,php  # 只规划指定服务
  *   node plan.mjs --index dist/index.json   # 已有产物索引（避免重复构建）
  */
-import { appendFileSync, readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { ROOT, compareVersionsDesc, parseArgs, resolveManifestDir, toJsRegex } from './common.mjs';
@@ -22,7 +22,21 @@ if (!Number.isInteger(limit) || limit < 1) {
   console.error(`  --limit 必须是正整数（收到：${args.limit}）`);
   process.exit(1);
 }
-const only = typeof args.services === 'string' ? args.services.split(',').map((s) => s.trim()) : null;
+const only = typeof args.services === 'string'
+  ? args.services.split(',').map((s) => s.trim()).filter(Boolean)
+  : null;
+if (only) {
+  const known = new Set(
+    readdirSync(MANIFEST_DIR)
+      .filter((file) => file.endsWith('.toml'))
+      .map((file) => parseToml(readFileSync(join(MANIFEST_DIR, file), 'utf8')).id),
+  );
+  const unknown = only.filter((id) => !known.has(id));
+  if (unknown.length > 0) {
+    console.error(`  --services 包含未知服务：${unknown.join('、')}（可用：${[...known].sort().join(', ')}）`);
+    process.exit(1);
+  }
+}
 const indexPath = args.index ? resolve(args.index) : join(ROOT, 'packaging/dist/index.json');
 if (args.index && !existsSync(indexPath)) {
   console.error(`  ⚠ --index 指定的文件不存在：${indexPath}（本轮不会跳过已构建版本）`);
@@ -37,7 +51,11 @@ const fetchText = async (url) => {
   if (token && url.startsWith('https://api.github.com/')) {
     headers.authorization = `Bearer ${token}`;
   }
-  const response = await fetch(url, { headers, redirect: 'follow' });
+  const response = await fetch(url, {
+    headers,
+    redirect: 'follow',
+    signal: AbortSignal.timeout(20_000),
+  });
   if (!response.ok) throw new Error(`${url} → HTTP ${response.status}`);
   return response.text();
 };

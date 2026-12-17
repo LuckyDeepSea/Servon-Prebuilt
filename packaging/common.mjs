@@ -51,14 +51,15 @@ export const parseArgs = (argv = process.argv.slice(2)) =>
  *   2. packaging/manifests（清单快照）
  */
 export const resolveManifestDir = (args) => {
-  const candidates = [
-    typeof args.manifests === 'string' ? args.manifests : null,
-    process.env.SERVON_MANIFESTS,
-    join(ROOT, 'packaging/manifests'),
-  ].filter(Boolean);
-  for (const dir of candidates) {
-    if (existsSync(dir)) return dir;
+  // 显式指定的目录不存在必须报错，不能静默回落到默认快照（会构建错版本 / 漏服务）
+  const explicit = typeof args.manifests === 'string' ? args.manifests : process.env.SERVON_MANIFESTS;
+  if (explicit) {
+    if (existsSync(explicit)) return explicit;
+    console.error(`指定的清单目录不存在：${explicit}`);
+    process.exit(1);
   }
+  const fallback = join(ROOT, 'packaging/manifests');
+  if (existsSync(fallback)) return fallback;
   console.error('找不到清单目录（可用 --manifests 或 SERVON_MANIFESTS 指定）');
   process.exit(1);
 };

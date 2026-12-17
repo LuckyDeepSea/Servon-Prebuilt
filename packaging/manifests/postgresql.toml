@@ -96,6 +96,8 @@ effective_cache_size = '{{ fields.effective_cache_size }}'
 wal_level = {{ fields.wal_level }}
 max_wal_size = '{{ fields.max_wal_size }}'
 log_min_messages = {{ fields.log_min_messages }}
+log_connections = {{ 'on' if fields.log_connections else 'off' }}
+password_encryption = {{ fields.password_encryption }}
 log_timezone = '{{ fields.timezone }}'
 timezone = '{{ fields.timezone }}'
 logging_collector = off
@@ -178,6 +180,23 @@ default = "Asia/Shanghai"
 options = [
   { value = "Asia/Shanghai", label = "Asia/Shanghai" },
   { value = "UTC", label = "UTC" },
+]
+
+[[config.fields]]
+key = "log_connections"
+label = "记录连接日志"
+field_type = "boolean"
+default = false
+description = "把每次连接尝试写入日志（排障用，日常可关闭）"
+
+[[config.fields]]
+key = "password_encryption"
+label = "密码加密方式"
+field_type = "select"
+default = "scram-sha-256"
+options = [
+  { value = "scram-sha-256", label = "scram-sha-256（推荐）" },
+  { value = "md5", label = "md5（旧客户端兼容）" },
 ]
 
 [db]

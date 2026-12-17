@@ -22,7 +22,7 @@ import {
   statSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { isCoreSystemLib, isMacosSystemLib, parseMachO } from './common.mjs';
 
@@ -43,6 +43,8 @@ const CONCURRENCY = 4;
 const BASE_URL = (process.env.BASE_URL ?? '').replace(/\/$/, '');
 const failures = [];
 const notes = [];
+/** `${service}\0${version}\0${os}\0${arch}` → 已发布索引里的 artifact */
+const publishedArtifacts = new Map();
 
 // ---------- 1) 索引可匿名访问 ----------
 if (BASE_URL) {
@@ -53,6 +55,16 @@ if (BASE_URL) {
     });
     const published = JSON.parse(text);
     const services = Object.keys(published.services ?? {});
+    for (const [service, versions] of Object.entries(published.services ?? {})) {
+      for (const entry of versions ?? []) {
+        for (const artifact of entry.artifacts ?? []) {
+          publishedArtifacts.set(
+            `${service}\0${entry.version}\0${artifact.os}\0${artifact.arch}`,
+            artifact,
+          );
+        }
+      }
+    }
     notes.push(`索引可匿名下载，含 ${services.length} 个服务：${services.join(', ')}`);
   } catch (error) {
     failures.push(`索引无法匿名下载（${BASE_URL}/index.json）：${error.message.split('\n')[0]}`);
@@ -72,6 +84,25 @@ for (const dir of existsSync('assets') ? readdirSync('assets') : []) {
       for (const artifact of entry.artifacts ?? []) {
         fresh.push({ service, version: entry.version, artifact });
       }
+    }
+  }
+}
+
+// 已发布索引必须逐个包含本轮产物，且 URL / sha256 一致（防止上传了新产物但索引仍是旧的 / 漏合并）
+if (BASE_URL) {
+  for (const item of fresh) {
+    const { service, version, artifact } = item;
+    const key = `${service}\0${version}\0${artifact.os}\0${artifact.arch}`;
+    const published = publishedArtifacts.get(key);
+    if (!published) {
+      failures.push(`已发布索引缺少本轮产物：${service} ${version} ${artifact.os}-${artifact.arch}`);
+    } else if (
+      published.url !== artifact.url ||
+      (published.sha256 ?? null) !== (artifact.sha256 ?? null)
+    ) {
+      failures.push(
+        `已发布索引与本轮产物不一致：${service} ${version} ${artifact.os}-${artifact.arch}`,
+      );
     }
   }
 }
@@ -121,9 +152,14 @@ async function checkRelocation(target, artifact) {
     for (const { file, symlink } of files) {
       const rel = file.slice(dir.length + 1);
       if (symlink) {
-        // 归档里只允许符号链接指向包内，悬空或指向构建机绝对路径都不行
+        // 归档里只允许符号链接指向包内且目标存在，悬空 / 绝对路径 / 相对越界都不行
         const targetPath = readlinkSync(file);
         if (targetPath.startsWith('/')) return `${rel} 符号链接指向绝对路径：${targetPath}`;
+        const resolved = resolve(dirname(file), targetPath);
+        if (!resolved.startsWith(`${dir}${sep}`)) {
+          return `${rel} 符号链接越出解压根目录：${targetPath}`;
+        }
+        if (!existsSync(resolved)) return `${rel} 符号链接悬空：${targetPath}`;
         continue;
       }
 
@@ -155,11 +191,22 @@ async function checkRelocation(target, artifact) {
       } else {
         // Linux：用 readelf 做架构无关的静态检查（ldd 对异架构 ELF 会失败，
         // 且会借用 runner 宿主机系统库掩盖漏打包，不能作为判定依据）。
+        // 只对 ELF magic 的文件调用 readelf；ELF 上 readelf 失败必须报错，
+        // 不能 catch 后当作「非 ELF」跳过整段依赖 / rpath 检查
+        let header;
+        try {
+          header = readFileSync(file).subarray(0, 4);
+        } catch (error) {
+          return `${rel} 无法读取：${String(error.message).split('\n')[0]}`;
+        }
+        if (header.length < 4 || header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
+          continue; // 非 ELF（文档 / 脚本等）
+        }
         let dynamic;
         try {
           dynamic = (await execFileAsync('readelf', ['-d', file], { maxBuffer: 16 * 1024 * 1024 })).stdout;
-        } catch {
-          continue; // 非 ELF（例如文档 / 脚本）
+        } catch (error) {
+          return `${rel} 无法用 readelf 读取动态段：${String(error.message).split('\n')[0]}`;
         }
         const needed = [...dynamic.matchAll(/\(NEEDED\)\s+Shared library: \[([^\]]+)\]/g)].map((m) => m[1]);
         for (const lib of needed) {

@@ -184,7 +184,10 @@ jobs:
             echo "未找到已发布索引，本轮不跳过任何版本"
           fi
           # plan.mjs 会直接把 matrix_macos_arm64 / matrix_macos_x64 / matrix_other / targets / empty 写进 $GITHUB_OUTPUT
-          node plan.mjs "${ARGS[@]}" >/dev/null 2>plan.log
+          if ! node plan.mjs "${ARGS[@]}" >/dev/null 2>plan.log; then
+            cat plan.log
+            exit 1
+          fi
           cat plan.log
           # 规划文件必须生成，否则 build 阶段拿不到模板变量
           test -f plan.json || { echo "::error::plan.json 未生成"; exit 1; }

@@ -46,30 +46,36 @@ runs:
       if: runner.os == 'macOS'
       id: deps
       shell: bash
+      env:
+        IN_SERVICE: ${{ inputs.service }}
+        IN_VERSION: ${{ inputs.version }}
       run: |
-        FORMULAS="$(node packaging/deps.mjs --service ${{ inputs.service }} --version ${{ inputs.version }})"
+        FORMULAS="$(node packaging/deps.mjs --service "$IN_SERVICE" --version "$IN_VERSION")"
         echo "formulas=$FORMULAS" >> "$GITHUB_OUTPUT"
         echo "本服务需要：$FORMULAS"
     - name: 安装构建依赖（macOS）
       if: runner.os == 'macOS'
       shell: bash
+      env:
+        FORMULAS: ${{ steps.deps.outputs.formulas }}
       run: |
+        # 公式列表经 env 传入并按数组处理，避免表达式直接拼进 shell
+        read -r -a FORMULA_LIST <<< "$FORMULAS"
         # brew install 默认就会把「已装但过期」的公式升级到最新
         # （除非设置 HOMEBREW_NO_INSTALL_UPGRADE，我们没设），所以不需要额外 upgrade
-        FORMULAS="${{ steps.deps.outputs.formulas }}"
-        brew install $FORMULAS || true
+        brew install "${FORMULA_LIST[@]}" || true
 
         # 缓存只含 Cellar / opt，bin、lib、include 等目录里的符号链接不在缓存里，
         # 这里重建（keg-only 公式如 openssl@3 会拒绝 link，忽略即可——
         # 构建探测走的是 `brew --prefix <公式>`，不依赖 link）。
-        for formula in $FORMULAS; do
+        for formula in "${FORMULA_LIST[@]}"; do
           brew link --overwrite "$formula" >/dev/null 2>&1 || true
         done
 
         # 安装后校验：`|| true` 会掩盖 brew 的失败，这里把没装上的公式显式报出来。
         # 真正缺依赖时，构建前的头文件探测会给出可操作的报错，这里只是提前暴露。
         MISSING=""
-        for formula in $FORMULAS; do
+        for formula in "${FORMULA_LIST[@]}"; do
           brew list --formula --versions "$formula" >/dev/null 2>&1 || MISSING="$MISSING $formula"
         done
         if [ -n "$MISSING" ]; then
@@ -80,10 +86,13 @@ runs:
     - name: 导出 keg-only 公式的 PATH / PKG_CONFIG_PATH（macOS）
       if: runner.os == 'macOS'
       shell: bash
+      env:
+        FORMULAS: ${{ steps.deps.outputs.formulas }}
       run: |
         # 注意：同名变量多次写 $GITHUB_ENV 只有最后一次生效，必须先在 shell 里累加再写一次
+        read -r -a FORMULA_LIST <<< "$FORMULAS"
         PKG_PATH=""
-        for f in ${{ steps.deps.outputs.formulas }}; do
+        for f in "${FORMULA_LIST[@]}"; do
           prefix="$(brew --prefix "$f" 2>/dev/null || true)"
           [ -n "$prefix" ] || continue
           [ -d "$prefix/bin" ] && echo "$prefix/bin" >> "$GITHUB_PATH"
@@ -109,15 +118,22 @@ runs:
     - name: 构建免编译包
       shell: bash
       working-directory: packaging
+      env:
+        IN_SERVICE: ${{ inputs.service }}
+        IN_VERSION: ${{ inputs.version }}
+        IN_TARGET_OS: ${{ inputs.target_os }}
+        IN_ARCH: ${{ inputs.arch }}
+        IN_BASE_URL: ${{ inputs.base_url }}
+        IN_PLAN_DIR: ${{ github.workspace }}/plan
       run: |
         node build.mjs \
-          --service ${{ inputs.service }} \
-          --version ${{ inputs.version }} \
-          --os ${{ inputs.target_os }} \
-          --arch ${{ inputs.arch }} \
+          --service "$IN_SERVICE" \
+          --version "$IN_VERSION" \
+          --os "$IN_TARGET_OS" \
+          --arch "$IN_ARCH" \
           --out dist \
-          --plan "${{ github.workspace }}/plan" \
-          --base-url ${{ inputs.base_url }}
+          --plan "$IN_PLAN_DIR" \
+          --base-url "$IN_BASE_URL"
 
     - name: 上传产物
       uses: actions/upload-artifact@v7

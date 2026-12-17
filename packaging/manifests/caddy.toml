@@ -83,6 +83,9 @@ template = '''
 {
 	admin 127.0.0.1:{{ ports.admin }}
 	auto_https off
+{% if fields.debug %}
+	debug
+{% endif %}
 	# http_port / https_port 只决定端口号；绑定地址由各站点 vhost 的 bind 指令决定
 	http_port {{ ports.http }}
 	https_port {{ ports.https }}
@@ -93,12 +96,12 @@ import {{ paths.etc }}/sites-enabled/*.caddyfile
 '''
 
 [[config.fields]]
-key = "placeholder"
-label = "占位字段"
-field_type = "string"
-default = ""
-restart = "none"
-description = "Caddy 全局选项由上方模板管理；站点配置请在「站点与域名」页维护"
+key = "debug"
+label = "调试日志"
+field_type = "boolean"
+default = false
+restart = "restart"
+description = "开启 Caddy 调试日志（输出详细请求处理信息；日常建议关闭）"
 
 [latest]
 eol_api = "caddy"

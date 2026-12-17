@@ -157,6 +157,7 @@ writes_marker = false
 
 [config]
 file = "php-fpm.conf"
+extension_file = "php.ini"
 syntax = "ini"
 validate = ["?unix:{bin:fpm}", "?unix:-t", "?unix:-y", "?unix:{config}"]
 
@@ -203,7 +204,8 @@ max_execution_time = {{ fields.max_execution_time }}
 display_errors = {{ 'On' if fields.display_errors else 'Off' }}
 error_reporting = E_ALL
 date.timezone = {{ fields.timezone }}
-expose_php = Off
+expose_php = {{ 'On' if fields.expose_php else 'Off' }}
+max_input_vars = {{ fields.max_input_vars }}
 opcache.enable = {{ 1 if fields.opcache_enable else 0 }}
 opcache.memory_consumption = {{ fields.opcache_memory_mb }}
 '''
@@ -348,6 +350,22 @@ options = [
   { value = "warning", label = "warning" },
   { value = "error", label = "error" },
 ]
+
+[[config.fields]]
+key = "expose_php"
+label = "暴露 PHP 版本信息"
+field_type = "boolean"
+default = false
+description = "关闭（默认）时响应头不暴露 X-Powered-By: PHP/…"
+
+[[config.fields]]
+key = "max_input_vars"
+label = "表单变量上限"
+field_type = "number"
+default = 1000
+min = 1
+max = 100000
+description = "单个请求最多接受的输入变量数，大型表单 / 复杂参数建议调大"
 
 # PHP 官方 releases JSON：分支 -> source[].filename / sha256
 [latest]
