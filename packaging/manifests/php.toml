@@ -162,7 +162,7 @@ file = next((path for path in candidates if path.is_file()), None)
 if file is None:
     raise SystemExit("未找到 bundled sljit 头文件")
 text = file.read_text()
-if "#include <libkern/OSCacheControl.h>" not in text:
+if "libkern/OSCacheControl.h" not in text:
     apple = text.find("#elif defined __APPLE__")
     flush = text.find("#define SLJIT_CACHE_FLUSH", apple)
     if apple < 0 or flush < 0:

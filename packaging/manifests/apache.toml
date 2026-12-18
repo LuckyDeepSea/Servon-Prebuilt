@@ -109,23 +109,23 @@ timeout_secs = 900
 
 [[build.steps]]
 label = "修正 PCRE 兼容与静态库链接顺序（Apache 2.3）"
-# - PCRE 8.34+ 移除了 pcre_info()，改用 pcre_fullinfo(PCRE_INFO_CAPTURECOUNT)（同 Apache 2.2/2.4）
-# - 2.3 把 PCRE_LIBS 放在 HTTPD_LDFLAGS（libmain.la 之前）：静态 libpcre.a 在 GNU ld / macOS ld
-#   下先于 util_pcre.o 被扫描而无法解析符号；在链接参数末尾补一份（2.2 已放进 EXTRA_LIBS）。
+# - PCRE 8.34+ 移除了 pcre_info()，旧源码改用 pcre_fullinfo(PCRE_INFO_CAPTURECOUNT)（同 Apache 2.2/2.4）
+# - 旧 2.3 把 PCRE_LIBS 只放进 HTTPD_LDFLAGS（libmain.la 之前）：静态 libpcre.a 在 GNU ld / macOS ld
+#   下先于 util_pcre.o 被扫描而无法解析符号；确保 PROGRAM_LDADD 末尾（$(LIBS) 前）带有 $(PCRE_LIBS)
 program = "sh"
 args = ["-c", '''
 case "{version}" in
   2.3.*) ;;
   *) exit 0 ;;
 esac
-sed -i.bak '/AP_DECLARE(int) ap_regcomp/,/^}/ {
-  s/^int options = 0;$/int options = 0; int nsub;/
-  s|preg->re_nsub = pcre_info((const pcre \*)preg->re_pcre, NULL, NULL);|pcre_fullinfo((const pcre *)preg->re_pcre, NULL, PCRE_INFO_CAPTURECOUNT, \&nsub); preg->re_nsub = (apr_size_t)nsub;|
-}' server/util_pcre.c
+if grep -Fq 'pcre_info(' server/util_pcre.c; then
+  sed -i.bak 's|^\([[:space:]]*\)preg->re_nsub = pcre_info((const pcre \*)preg->re_pcre, NULL, NULL);|\1{ int nsub; pcre_fullinfo((const pcre *)preg->re_pcre, NULL, PCRE_INFO_CAPTURECOUNT, \&nsub); preg->re_nsub = (apr_size_t)nsub; }|' server/util_pcre.c
+fi
 grep -Fq 'PCRE_INFO_CAPTURECOUNT' server/util_pcre.c
-sed -i.bak 's|PROGRAM_LDADD        = buildmark.o $(HTTPD_LDFLAGS) $(PROGRAM_DEPENDENCIES) $(EXTRA_LIBS) $(AP_LIBS) $(LIBS)|PROGRAM_LDADD        = buildmark.o $(HTTPD_LDFLAGS) $(PROGRAM_DEPENDENCIES) $(EXTRA_LIBS) $(AP_LIBS) $(PCRE_LIBS) $(LIBS)|' Makefile.in Makefile
-grep -Fq '$(AP_LIBS) $(PCRE_LIBS) $(LIBS)' Makefile.in
-grep -Fq '$(AP_LIBS) $(PCRE_LIBS) $(LIBS)' Makefile
+! grep -Fq 'pcre_info(' server/util_pcre.c
+sed -i.bak '/^PROGRAM_LDADD[[:space:]]*=/{ /PCRE_LIBS/! s| \$(LIBS)| \$(PCRE_LIBS) \$(LIBS)|; }' Makefile.in Makefile
+grep -Eq '^PROGRAM_LDADD[[:space:]]*=.*\$\(PCRE_LIBS\)' Makefile.in
+grep -Eq '^PROGRAM_LDADD[[:space:]]*=.*\$\(PCRE_LIBS\)' Makefile
 ''']
 cwd = "{src}"
 timeout_secs = 120
