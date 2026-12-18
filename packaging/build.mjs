@@ -446,8 +446,8 @@ if (platform.skip_build) {
   process.exit(0);
 }
 
-// 模板变量没给全就直接失败——必须在展开前检查：expand() 会把缺失变量替换成空串，
-// 之后才查就查不出来了（会拼出 `pub/ruby//ruby-x.tar.gz` 这种 404 地址）
+// 模板变量没给全就直接失败——必须在展开前检查（未提供变量会原样保留、不会自动变空串）；
+// 同时避免拼出 `pub/ruby//ruby-x.tar.gz` 这种 404 地址或把拼写错误带进下载 URL
 const placeholders = (template) =>
   [...String(template ?? '').matchAll(/\{([a-z_]+)\}/g)].map((match) => match[1]);
 const available = new Set([...Object.keys(vars), 'source']);
@@ -668,12 +668,14 @@ if (legacyPcre) {
   legacyVars.legacy_pcre = legacyPcre;
   console.log(`    旧版 PCRE1 前缀：${legacyVars.legacy_pcre}`);
 }
-// 平台 / 旧版本工具链兼容参数，由清单通过 {platform_cflags} / {platform_libs} 引用：
+// 平台 / 旧版本工具链兼容参数，由清单通过 {platform_cflags} / {platform_ldflags} 引用：
 // - macOS Clang 17+ 上旧 Ruby（<=3.2）会误用 C2x __has_c_attribute，需显式禁用；
 // - macOS 头文件把 htonll 定义为内建宏，旧 Memcached 检测不到，需要 -DHAVE_HTONLL；
 // - Apache 2.0 的 mod_ssl 仍使用 OpenSSL 0.9 的 STACK 类型，OpenSSL 1.0+ 已改名为 _STACK；
+// - ICU 70 默认不再把 ICU C++ 名称注入全局命名空间，PHP <7.4 需恢复 U_USING_ICU_NAMESPACE；
 const RUBY_LEGACY_CLANG_BELOW = '3.3';
 const APACHE_LEGACY_STACK_BELOW = '2.1';
+const PHP_ICU_GLOBAL_NAMESPACE_BELOW = '7.4';
 const platformCflags = [
   ...(osFamily === 'darwin' &&
   service === 'ruby' &&
@@ -684,9 +686,19 @@ const platformCflags = [
   ...(service === 'apache' && compareVersions(version, APACHE_LEGACY_STACK_BELOW) < 0
     ? ['-DSTACK=_STACK']
     : []),
+  ...(service === 'php' &&
+  compareVersions(version, PHP_ICU_GLOBAL_NAMESPACE_BELOW) < 0
+    ? ['-DU_USING_ICU_NAMESPACE=1']
+    : []),
 ].join(' ');
+// EOL 旧 OpenSSL 的 -L 放在 LDFLAGS 最前，避免 apr-util 自带的新版 OpenSSL 库路径抢先匹配；
 // glibc 2.34+ 将 crypt 拆到独立 libcrypt，旧 Apache 的 htpasswd 需要显式链接
-const platformLibs = osFamily === 'linux' ? '-lcrypt' : '';
+const platformLdflags = [
+  legacyOpenSsl ? `-L${join(legacyOpenSsl, 'lib')}` : '',
+  osFamily === 'linux' ? '-lcrypt' : '',
+]
+  .filter(Boolean)
+  .join(' ');
 const buildVars = {
   ...vars,
   ...libVars,
@@ -695,8 +707,38 @@ const buildVars = {
   prefix,
   jobs: String(safeJobs),
   platform_cflags: platformCflags,
-  platform_libs: platformLibs,
+  platform_ldflags: platformLdflags,
 };
+// Homebrew 的 apr-util 常链接 OpenSSL 3/4，apu-config 会把其 -L 路径带进 LDFLAGS，
+// 使 EOL Apache 误链新库（缺 SSLeay_version/ENGINE_* 等旧符号）；EOL 构建时包一层
+// 过滤 openssl 路径，只保留 platform_ldflags 前置的 legacy OpenSSL 路径。
+let eolBinDir = '';
+if (!dryRun && service === 'apache' && legacyOpenSsl) {
+  const probe = spawnSync('which', ['apu-1-config'], { encoding: 'utf8' });
+  const realApuConfig = (probe.stdout ?? '').trim().split(/\r?\n/)[0];
+  if (probe.status === 0 && realApuConfig) {
+    eolBinDir = join(work, 'eol-bin');
+    mkdirSync(eolBinDir, { recursive: true });
+    const quoted = `'${realApuConfig.replace(/'/g, `'\\''`)}'`;
+    const wrapper = join(eolBinDir, 'apu-1-config');
+    writeFileSync(
+      wrapper,
+      [
+        '#!/bin/sh',
+        `out="$(${quoted} "$@")" || exit $?`,
+        'for arg in $out; do',
+        '  case "$arg" in',
+        '    *openssl*) ;;',
+        '    *) printf "%s " "$arg" ;;',
+        '  esac',
+        'done',
+        '',
+      ].join('\n'),
+    );
+    chmodSync(wrapper, 0o755);
+    console.log('    包装 apu-1-config：过滤自带 OpenSSL 库路径');
+  }
+}
 if (!dryRun) {
   rmSync(prefix, { recursive: true, force: true });
   mkdirSync(prefix, { recursive: true });
@@ -766,6 +808,9 @@ const stepBaseEnv = () => {
   if (legacyPkgConfig && existsSync(legacyPkgConfig)) {
     env.PKG_CONFIG_PATH = [legacyPkgConfig, env.PKG_CONFIG_PATH].filter(Boolean).join(':');
   }
+  if (eolBinDir) {
+    env.PATH = [eolBinDir, env.PATH].filter(Boolean).join(':');
+  }
   return env;
 };
 
@@ -775,6 +820,13 @@ for (const step of manifest.build.steps) {
   const base = expandArgs(step.args ?? [], buildVars).filter((item) => !removeArgs.has(item));
   const stepArgs = step === manifest.build.steps[0] ? [...base, ...addArgs] : base;
   const cwd = step.cwd ? expand(step.cwd, buildVars) : src;
+  const configLog = join(cwd, 'config.log');
+  const configLogStamp = () => {
+    if (!existsSync(configLog)) return null;
+    const info = statSync(configLog);
+    return `${info.mtimeMs}:${info.size}`;
+  };
+  const configLogBefore = configLogStamp();
   console.log(`    · ${step.label ?? program}`);
   try {
     // 清单声明的 timeout_secs 必须真正生效：否则某步卡死会一直占着 runner
@@ -793,15 +845,47 @@ for (const step of manifest.build.steps) {
       console.warn(`    ⚠ 步骤失败但清单允许忽略：${error.message.split('\n')[0]}`);
       continue;
     }
-    if (error instanceof Error) {
-      const configLog = join(cwd, 'config.log');
-      if (existsSync(configLog)) {
-        const failures = [...new Set(diagnosticLines(readFileSync(configLog, 'utf8')))].slice(-10);
-        if (failures.length > 0) {
-          error.message += `\nconfig.log 摘要：\n${failures
-            .map((line) => clipLine(line, 300))
-            .join('\n')}`;
-        }
+    const configLogAfter = configLogStamp();
+    if (error instanceof Error && configLogAfter !== null && configLogAfter !== configLogBefore) {
+      const logText = readFileSync(configLog, 'utf8');
+      const logLines = logText.split('\n');
+      const formatLines = (slice) =>
+        slice.map((line) => line.trim()).filter(Boolean);
+      // 只归因本次 configure 失败所在的检查块（最后一次 checking 到 error 之间），
+      // 避免命中此前预期失败的探测；mtime/size 未变的旧 config.log 不参与其他步骤报错
+      const errorIndex = logLines.findLastIndex((line) =>
+        /configure:\d+: error:/i.test(line),
+      );
+      const checkIndex =
+        errorIndex >= 0
+          ? logLines.findLastIndex(
+              (line, index) =>
+                index < errorIndex && /configure:\d+: checking /i.test(line),
+            )
+          : -1;
+      const inFailureBlock = (index) =>
+        errorIndex < 0 || (index > checkIndex && index < errorIndex);
+      const undefIndex = logLines.findLastIndex(
+        (line, index) =>
+          inFailureBlock(index) && /Undefined symbols for architecture/i.test(line),
+      );
+      // configure 的 AC_TRY_RUN 失败（如 macOS 装载 dylib 失败）会在 `./conftest` 后输出
+      // dyld/Library not loaded 等行，随后才是 `program exited with status`；取附近原文，
+      // 不能只看 diagnosticLines 的 error: 关键词，也不对日志做全局去重
+      const exitedIndex = logLines.findLastIndex(
+        (line, index) =>
+          inFailureBlock(index) && /program exited with status/i.test(line),
+      );
+      const failures =
+        undefIndex >= 0
+          ? formatLines(logLines.slice(undefIndex, undefIndex + 15))
+          : exitedIndex >= 0
+            ? formatLines(logLines.slice(Math.max(0, exitedIndex - 12), exitedIndex + 4))
+            : [...new Set(diagnosticLines(logText))].slice(-10);
+      if (failures.length > 0) {
+        error.message += `\nconfig.log 摘要：\n${failures
+          .map((line) => clipLine(line, 300))
+          .join('\n')}`;
       }
     }
     throw error;

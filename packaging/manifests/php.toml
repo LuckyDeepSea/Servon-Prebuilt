@@ -79,7 +79,7 @@ sha256 = "deffc88c60fcfb99f683a9f6689e9c91cf41b7cba50bd5f01a232a98c27f2cd4"
 
 [build]
 # libxml2 2.14+（Ubuntu 26.04 起）不再提供 libxml2-config；PHP 8 的 configure 用 pkg-config
-requires = ["cc", "make", "pkg-config"]
+requires = ["cc", "make", "pkg-config", "python3"]
 # macOS 需要 brew 的 libiconv（探测不到就不注入，Linux 不受影响）
 probe_prefixes = [{ var = "iconv_prefix", header = "iconv.h", brew = "libiconv" }]
 requires_libs = [
@@ -92,10 +92,10 @@ requires_libs = [
   "oniguruma.h",
   "libpq-fe.h",
   "png.h",
-  # PHP 7.4 改用 external libgd 避开旧 PHP_TEST_BUILD 的 AC_RUN_IFELSE 兼容问题
-  "?if:ver>=7.4&&ver<8.0:gd.h",
+  # PHP <8.0 使用 external libgd 避开旧 PHP_TEST_BUILD 的 AC_RUN_IFELSE 兼容问题
+  "?if:ver<8.0:gd.h",
 ]
-notes = "源码构建需要 libxml2、OpenSSL、curl、zlib、libzip、ICU 等开发库；缺少时 configure 会给出明确报错"
+notes = "源码构建需要 libxml2、OpenSSL、curl、zlib、libzip、ICU 等开发库及 python3（旧版 libxml2 源码适配）；缺少时 configure 会给出明确报错"
 
 # OpenSSL 4 的兼容修复只 backport 到 PHP 8.4+，更老的版本用 LTS 的 @3
 [build.brew_formula_rules]
@@ -113,7 +113,8 @@ args = [
   "?if:!legacy_openssl:--with-openssl",
   "?if:legacy_openssl:--with-openssl={legacy_openssl}",
   "?if:curl_prefix:--with-curl={curl_prefix}",
-  # PHP < 7.4 的 zlib/gd configure 接受 DIR（macOS SDK / Homebrew 头文件需要显式前缀）；>=7.4 改用 pkg-config
+  # PHP < 7.4 的 zlib/gd configure 接受 DIR（macOS SDK / Homebrew 头文件需要显式前缀）；
+  # GD 传 {gd_prefix} 走 external libgd 分支（bundled 的 AC_RUN_IFELSE 在 macOS arm64 失败）；>=7.4 改用 pkg-config
   "?if:ver<7.4&&zlib_prefix:--with-zlib={zlib_prefix}",
   "?if:ver<7.4&&zlib_prefix:--with-zlib-dir={zlib_prefix}",
   "?if:ver<7.4&&png_prefix:--with-png-dir={png_prefix}",
@@ -128,29 +129,128 @@ args = [
   "?if:ver<7.4:--enable-zip",
   "?if:ver>=7.4:--with-zip",
   "--enable-intl",
-  "?if:ver<7.4:--with-gd",
+  "?if:ver<7.4&&gd_prefix:--with-gd={gd_prefix}",
   "?if:ver>=7.4:--enable-gd",
   "?if:ver>=7.4&&ver<8.0:--with-external-gd",
   # macOS 的 iconv 在 libSystem 里，configure 探测不到；brew 的 libiconv 存在时才加这个参数
   "?if:iconv_prefix:--with-iconv={iconv_prefix}",
 ]
-# PHP 7.4 external libgd 需要翻转常量宏（libgd 2.3.3 头文件未导出）；bundled libgd 兼容
-# ICU 68+ 默认不再导出 TRUE/FALSE 宏，PHP 5.6/7.4 的 intl 源码仍在使用
-env = { CPPFLAGS = "-DGD_FLIP_HORINZONTAL=1 -DGD_FLIP_VERTICAL=2 -DGD_FLIP_BOTH=3 -DU_DEFINE_FALSE_AND_TRUE=1" }
+# external libgd 需要翻转常量宏（部分 libgd 头文件未导出 GD_FLIP_*）；bundled libgd 兼容；
+# ICU 68+ 默认不再导出 TRUE/FALSE，且旧 PHP 依赖 ICU 类注入全局命名空间（{platform_cflags} 含 U_USING_ICU_NAMESPACE=1）
+env = { CPPFLAGS = "{platform_cflags} -DGD_FLIP_HORINZONTAL=1 -DGD_FLIP_VERTICAL=2 -DGD_FLIP_BOTH=3 -DU_DEFINE_FALSE_AND_TRUE=1" }
 cwd = "{src}"
 timeout_secs = 900
 
 [[build.steps]]
-label = "适配 ICU 70（PHP < 7.4）"
-# ICU 70 将 BreakIterator::operator== 的返回类型从 UBool 改为 bool，旧 PHP 覆写签名需同步
+label = "适配 ICU 70+/74+（PHP < 8.1）"
+# ICU 70 将 BreakIterator::operator== 返回类型由 UBool 改为 bool（PHP <7.4 需同步）；
+# ICU 74+ 头文件使用 std::enable_if_t 等 C++14/17 特性（PHP 7.4 强制 C++11、5.6 默认标准过旧）
 program = "sh"
 args = ["-c", '''
 case "{version}" in
+  5.*|7.*|8.0.*) ;;
+  *) exit 0 ;;
+esac
+icu_major="$(pkg-config --modversion icu-i18n 2>/dev/null | cut -d. -f1)"
+case "{version}" in
   5.*|7.[0-3].*)
-    sed -i.bak 's/UBool operator==/bool operator==/' ext/intl/breakiterator/codepointiterator_internal.h
-    sed -i.bak 's/UBool CodePointBreakIterator::operator==/bool CodePointBreakIterator::operator==/' ext/intl/breakiterator/codepointiterator_internal.cpp
+    if [ "${icu_major:-0}" -ge 70 ] 2>/dev/null; then
+      sed -i.bak 's/UBool operator==/bool operator==/' ext/intl/breakiterator/codepointiterator_internal.h
+      sed -i.bak 's/UBool CodePointBreakIterator::operator==/bool CodePointBreakIterator::operator==/' ext/intl/breakiterator/codepointiterator_internal.cpp
+    fi
     ;;
 esac
+if [ "${icu_major:-0}" -ge 74 ] 2>/dev/null; then
+  sed -i.bak 's/^CXXFLAGS_CLEAN =/CXXFLAGS_CLEAN = -std=gnu++17/' Makefile
+  grep -Fq 'CXXFLAGS_CLEAN = -std=gnu++17' Makefile
+fi
+''']
+cwd = "{src}"
+timeout_secs = 120
+
+[[build.steps]]
+label = "适配 libxml2 2.12+（PHP 7.4）"
+# libxml2 2.12 起错误回调与 xmlGetLastError 改为 const xmlError，2.15 头文件不再定义 ATTRIBUTE_UNUSED
+program = "sh"
+args = ["-c", '''
+case "{version}" in
+  7.4.*) ;;
+  *) exit 0 ;;
+esac
+python3 - <<'PY'
+from pathlib import Path
+
+def patch(path, old, new):
+    file = Path(path)
+    text = file.read_text()
+    if old not in text:
+        raise SystemExit("补丁上下文未匹配：" + path)
+    file.write_text(text.replace(old, new, 1))
+
+patch("ext/dom/document.c",
+      "#include <libxml/SAX.h>\n",
+      "#include <libxml/SAX.h>\n#include <libxml/xmlsave.h>\n")
+patch("ext/libxml/php_libxml.h",
+      "#include <libxml/tree.h>\n",
+      "#include <libxml/tree.h>\n#include <libxml/parser.h>\n")
+patch("ext/libxml/libxml.c",
+      "#include <libxml/xmlsave.h>\n",
+      "#include <libxml/xmlsave.h>\n#include <libxml/entities.h>\n")
+patch("ext/libxml/libxml.c",
+      "int compression ATTRIBUTE_UNUSED)",
+      "int compression ZEND_ATTRIBUTE_UNUSED)")
+patch("ext/libxml/libxml.c",
+      "static int _php_libxml_free_error(xmlErrorPtr error)\n"
+      "{\n"
+      "\t/* This will free the libxml alloc'd memory */\n"
+      "\txmlResetError(error);\n"
+      "\treturn 1;\n"
+      "}",
+      "static void _php_libxml_free_error(void *ptr)\n"
+      "{\n"
+      "\t/* This will free the libxml alloc'd memory */\n"
+      "\txmlResetError((xmlErrorPtr) ptr);\n"
+      "}")
+patch("ext/libxml/libxml.c",
+      "static void _php_list_set_error_structure(xmlErrorPtr error, const char *msg)\n",
+      "#if LIBXML_VERSION >= 21200\n"
+      "static void _php_list_set_error_structure(const xmlError *error, const char *msg)\n"
+      "#else\n"
+      "static void _php_list_set_error_structure(xmlError *error, const char *msg)\n"
+      "#endif\n")
+patch("ext/libxml/libxml.c",
+      "PHP_LIBXML_API void php_libxml_structured_error_handler(void *userData, xmlErrorPtr error)\n",
+      "#if LIBXML_VERSION >= 21200\n"
+      "PHP_LIBXML_API void php_libxml_structured_error_handler(void *userData, const xmlError *error)\n"
+      "#else\n"
+      "PHP_LIBXML_API void php_libxml_structured_error_handler(void *userData, xmlErrorPtr error)\n"
+      "#endif\n")
+patch("ext/libxml/libxml.c",
+      "(llist_dtor_func_t) _php_libxml_free_error",
+      "_php_libxml_free_error")
+patch("ext/libxml/libxml.c",
+      "xmlErrorPtr error;\n"
+      "\n"
+      "\terror = xmlGetLastError();",
+      "const xmlError *error;\n"
+      "\n"
+      "\terror = xmlGetLastError();")
+PY
+''']
+cwd = "{src}"
+timeout_secs = 120
+
+[[build.steps]]
+label = "适配 Clang 函数指针类型（PHP 5）"
+# PHP 5.6 zlib 模块入口直接赋型参不匹配的全局构造函数；Clang 16+ 默认视为错误，改用 Zend 自带转换宏
+program = "sh"
+args = ["-c", '''
+case "{version}" in
+  5.*) ;;
+  *) exit 0 ;;
+esac
+sed -i.bak 's/ZEND_MODULE_GLOBALS_CTOR_N(zlib),/ZEND_GINIT(zlib),/' ext/zlib/zlib.c
+grep -Fq 'ZEND_GINIT(zlib),' ext/zlib/zlib.c
 ''']
 cwd = "{src}"
 timeout_secs = 120

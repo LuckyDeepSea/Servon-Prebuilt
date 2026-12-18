@@ -177,9 +177,35 @@ export const compareVersions = (a, b) => {
 /** 版本降序比较（供 `sort` 用，最新的在前）。 */
 export const compareVersionsDesc = (a, b) => compareVersions(b, a);
 
-/** 占位符名可含 `-`（如 `{libpq-fe_prefix}`），因此匹配任意非花括号字符。 */
-export const expandVars = (input, vars = {}) =>
-  String(input).replace(/\{([^{}]+)\}/g, (_, key) => vars[key] ?? '');
+/**
+ * 占位符名可含 `-`（如 `{libpq-fe_prefix}`）；与 Servon 端 `manifest::expand_with` 一致：
+ * 只替换 vars 中存在的 key，未知 `{...}` 与步骤脚本里的 shell `${...}` / C 代码花括号原样保留，
+ * 且不递归展开替换值。
+ */
+export const expandVars = (input, vars = {}) => {
+  const text = String(input);
+  let out = '';
+  let rest = text;
+  while (rest) {
+    const start = rest.indexOf('{');
+    if (start === -1) {
+      out += rest;
+      break;
+    }
+    out += rest.slice(0, start);
+    const after = rest.slice(start + 1);
+    const end = after.indexOf('}');
+    if (end === -1) {
+      out += rest.slice(start);
+      break;
+    }
+    const key = after.slice(0, end);
+    const has = Object.prototype.hasOwnProperty.call(vars, key) && vars[key] != null;
+    out += has ? String(vars[key]) : `{${key}}`;
+    rest = after.slice(end + 1);
+  }
+  return out;
+};
 
 /**
  * 条件表达式：`var`（变量存在且非空）、`!var`（变量不存在或为空）、

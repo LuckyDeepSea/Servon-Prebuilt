@@ -88,12 +88,21 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   QUIC API，不会启用 HTTP/3 模块）；
   旧源码还可能触发 GCC 新告警/旧归档（用 `-std=gnu17` 与针对性 `-Wno-error` 降级），清单与缓存会按实际日志继续补齐兼容。
   构建器按平台/版本注入 `platform_cflags`（macOS 旧 Ruby（<=3.2）的 Clang 兼容参数、macOS Memcached 的 `-DHAVE_HTONLL`、Apache 2.0 的 `-DSTACK=_STACK`）与
-  `platform_libs`（Linux `-lcrypt`，在 make 编译/安装步骤用 `EXTRA_LIBS` 注入，供 support 工具链接）；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
+  `platform_ldflags`（EOL 旧 OpenSSL 的 `-L<prefix>/lib` 放在 LDFLAGS 最前，避免 apr-util 自带的 OpenSSL 路径抢先匹配；Linux 另带 `-lcrypt` 供旧 Apache htpasswd/support 工具链接）；
+  EOL Apache 构建时包装 `apu-1-config` 过滤其输出中带 `openssl` 的库路径；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
   `PKG_CONFIG_PATH`，避免 Ruby `ext/openssl` 等通过 `pkg-config` 误选系统/Homebrew 的 OpenSSL 3；旧 Memcached（>=1.3）configure 加 `--disable-coverage` 避开 macOS 缺失 `-lgcov`，
   CFLAGS 增加 `-D_GNU_SOURCE -fcommon -fno-strict-aliasing`；EOL 分支还会生成由 `pkg-config`
   驱动的 `icu-config` 兼容脚本（`$RUNNER_TEMP/eol-bin` 加入 PATH），供 PHP 5.6–7.3 的 intl configure 使用。
   PHP 清单统一在 `CPPFLAGS` 加 `-DU_DEFINE_FALSE_AND_TRUE=1`（ICU 68+ 默认不再导出 TRUE/FALSE），
-  并在 configure 后对 PHP <7.4 同步 ICU 70 的 `BreakIterator::operator==` 返回类型（`UBool` → `bool`）；
+  PHP <7.4 另加 `{platform_cflags}` 中的 `-DU_USING_ICU_NAMESPACE=1`（恢复旧 ICU 全局 C++ 名称）；
+  PHP <8.1 在 configure 后按 ICU 版本处理旧 intl：ICU >=70 同步 PHP <7.4 的 `BreakIterator::operator==` 返回类型（`UBool` → `bool`），
+  ICU >=74 向 Makefile `CXXFLAGS_CLEAN` 追加 `-std=gnu++17`（PHP 7.4 的 intl 配置强制 `-std=c++11`，5.6 默认标准过旧）；
+  PHP <8.0 统一改用 external libgd（`--with-gd={gd_prefix}` / `--with-external-gd`，避开旧 `PHP_TEST_BUILD` 的
+  `AC_RUN_IFELSE` 在 macOS arm64 上失败），PHP 7.4 在 configure 后补 libxml2 2.12+ 的 const 回调/错误结构、
+  头文件与 `ATTRIBUTE_UNUSED` 兼容，PHP 5 为 zlib 模块入口改用 Zend `ZEND_GINIT` 转换宏（Clang 16+ 默认报错）；
+  占位符展开（`common.mjs::expandVars`）只替换已知变量并原样保留未知 `{...}`/shell `${...}`/C 花括号，与 Servon 端
+  `expand_with` 一致；`config.log` 摘要仅对本次 configure 更新且处于最后一个失败检查块内提取
+  `Undefined symbols` / `AC_TRY_RUN` 失败（`program exited with status`）附近的运行时错误原文；
   EOL 旧依赖恢复后还会修复未版本化动态库链接名（`libcrypto.dylib` / `libssl.dylib`），避免缓存恢复缺链接导致 configure 误判。
 
 已实测（`node plan.mjs --lines 1 --per-line 1`）：7 个需要源码构建的服务
@@ -115,7 +124,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
 | 清单字段 | 作用 | 流水线实现 |
 | --- | --- | --- |
 | `build.requires` | 构建工具预检（缺失即失败） | `which` 检查；可用 `overrides.json` 的 `skip_requires` 放宽 |
-| `build.requires_libs` | 头文件探测，注入 `<库名>_prefix`；支持 `?if:<cond>:<header>` 版本条件（如 PHP 7.4 的 `gd.h`）；兼容 Debian `apr-1.0/` 与 Homebrew `apr-1/` 目录别名；PHP 7.4 使用 external libgd 避开旧 `AC_RUN_IFELSE` 探测 | 含多架构 / 版本化 include 目录与 brew 公式映射 |
+| `build.requires_libs` | 头文件探测，注入 `<库名>_prefix`；支持 `?if:<cond>:<header>` 版本条件（如 PHP <8.0 的 `gd.h`）；兼容 Debian `apr-1.0/` 与 Homebrew `apr-1/` 目录别名；PHP <8.0 使用 external libgd 避开旧 `AC_RUN_IFELSE` 探测 | 含多架构 / 版本化 include 目录与 brew 公式映射 |
 | `build.probe_prefixes` | 只认 Homebrew 公式的前缀（如 macOS 的 libiconv） | 校验头文件存在后才注入 |
 | `build.brew_formula_rules` | 按版本区间选 brew 公式（`库名 -> 规则列表`，自上而下第一条命中） | 用于「新版才支持新依赖」，如 OpenSSL 4 只兼容 PHP 8.4+；不写则按库名问 brew |
 | `?if:<cond>:<arg>` | 条件参数：`var` / `!var` / `ver>=1.25.0` 等版本比较，支持 `&&` 组合 | 展开前校验，下载地址变量缺失即失败 |
@@ -123,7 +132,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
 | `sha256 = "{version_sha}"` | 版本级校验和 | 由 plan 传入的 `sha256` 注入 |
 | `[latest].checksum_url` | JSON 源缺校验和时按版本补齐 | `plan.mjs` 复用 JSON 记录规则，缺 `{version_sha}` 硬失败 |
 
-> 清单的 `build.steps[].env` 可引用构建器注入的 `{platform_cflags}` / `{platform_libs}`；
+> 清单的 `build.steps[].env` 可引用构建器注入的 `{platform_cflags}` / `{platform_ldflags}`；
 > 它们由 `packaging/build.mjs` 与应用侧 `services/generic.rs` 使用同一套版本/平台条件计算。
 
 ## 补发产物（构建成功但发布失败时）
@@ -268,7 +277,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
    风格，按文件名匹配）；两者都没有时只告警；若清单显式声明了 `sha256` / `checksum_url`
    却引用了未提供的模板变量，直接失败（不会静默降级为无校验）；
 3. **构建**：按 `build.steps` 执行（`{src}` / `{prefix}` / 版本变量自动展开），装到哨兵前缀；
-   步骤失败时除末尾 60 行外还会附上从完整 stdout/stderr 或 `config.log` 提取的 `错误摘要`（error / undefined reference / configure error 等），并限制单行宽度，避免根因被后续编译命令挤出末尾或被日志长度截断；
+   步骤失败时除末尾 60 行外还会附上从完整 stdout/stderr 或本次更新过的 `config.log` 最后失败检查块提取的 `错误摘要`（error / undefined reference / configure error 等，以及 `AC_TRY_RUN` 失败附近的运行时原文），并限制单行宽度，避免根因被后续编译命令挤出末尾或被日志长度截断；
 4. **可重定位**（关键，也是最容易出错的一步）：
    - 用一个**队列**处理依赖闭包：从前缀里的可执行文件 / 库起步，复制进 `lib/` 的库**同样入队**，
      继续处理它自己的依赖（否则 `libssl → libcrypto` 这类传递依赖既不会打包也不会改写）；
@@ -330,7 +339,7 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
   Windows 平台都是官方预编译（`skip_build`）或清单未声明，**不会排构建 job**。
 - **串行保护**：`concurrency: { group: prebuilt, cancel-in-progress: false }`——并发 run 会重复构建并互相覆盖索引。
 - **依赖推导**：`deps.mjs` 按清单的 `requires_libs` / `requires` / `probe_prefixes` 推出每个服务需要的 brew 公式
-  （redis 1 个；PHP 按版本 10–11 个，7.4 额外需要 `gd`），不再全量装 21 个。
+  （redis 1 个；PHP 8.x 10 个、PHP 5.6/7.4 额外需要 `gd` 共 11 个），不再全量装 21 个。
 - **Homebrew 缓存**：key 带 `variant`（`maintained` / `eol`，隔离不同 runner 镜像）与 `github.run_id`，预热 job 的升级结果能写回并被后续 job / 下一轮继承；
   `restore-keys` 前缀匹配拿最新那份，7 天未访问自动清理，仓库上限 10GB。
   Intel 上 `brew --prefix` 是 `/usr/local`，但那里**混着 runner 自带工具**，所以只缓存 brew 独占的
@@ -347,7 +356,8 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
 - ⚠️ CI run `50164130109`（69babc3）维护中版本产出成功，EOL 版本出现失败：已针对日志补齐旧 C 标准/告警抑制、PHP 5.6 zlib/png/curl、PHP 7.4 external libgd 与 libpq、macOS arm64 OpenSSL 1.0.2 构建、以及 nginx/php/ruby/apache/memcached 的版本条件；待提交后的新一轮 EOL 分支实跑复验；
 - ⚠️ CI run `50220650165`（26fa39f）维护中 PHP 全部因缺少 `version_sha` 失败、维护中/EOL Ruby 全部在 `CFLAGS` 校验失败；EOL Linux 还存在 Apache crypt/STACK、Memcached `-D_GNU_SOURCE`/`-fcommon`/严格别名、PHP 5.6 `icu-config`、旧 OpenSSL 库未被 `ldd` 收集等问题；macOS 后完成的任务另有 Apache 头文件探测（`apr-1.0` vs `apr-1`）、Memcached 1.3.3 `-lgcov`、1.5.22 `htonll` 内建宏冲突、Ruby 2.5.9 `ext/openssl` 经 `pkg-config` 误用 OpenSSL 3、PHP 7.4 外部 GD 编译失败（与 Linux 同因）：已按本文上述方案修复（plan 补齐 `checksum_url`、平台兼容参数按服务+平台+版本注入、EOL `icu-config` 兼容脚本、legacy OpenSSL `pkgconfig` 前置、头文件目录别名、Memcached `--disable-coverage` 与 `-DHAVE_HTONLL`、GD_FLIP 宏、legacy ldd 收集、诊断摘要），待推送后新一轮 CI 实跑复验；
-- ⚠️ CI run `50230127471`（4d97e49）已确认：Apache 2.3.8 Linux support 工具需 make `EXTRA_LIBS=-lcrypt`；PHP 5.6/7.4 在 ICU 70 下需 `-DU_DEFINE_FALSE_AND_TRUE=1`，PHP <7.4 还需同步 `BreakIterator::operator==` 返回类型；Ruby 2.4/2.5 上游无 `bin/bundle`，清单不再把它当必选角色；Apache macOS 链接旧 OpenSSL 的 configure 探测异常已由旧库链接名修复与 `config.log` 摘要兜底，待下一轮 CI 复验；
+- ⚠️ CI run `50230127471`（4d97e49）已确认：Apache 2.3.8 Linux support 工具需 `-lcrypt`；PHP 5.6/7.4 在 ICU 70 下需 `-DU_DEFINE_FALSE_AND_TRUE=1`，PHP <7.4 还需同步 `BreakIterator::operator==` 返回类型；Ruby 2.4/2.5 上游无 `bin/bundle`，清单不再把它当必选角色；
+- ⚠️ CI run `50241006918`（`28c61a0`）复核全部 216 job（196 success / 19 failure / 1 cancelled）：PHP 5.6 ICU 70 缺全局命名空间（PHP <7.4 注入 `U_USING_ICU_NAMESPACE=1`；ICU >=70 才同步 `BreakIterator::operator==`、ICU >=74 才补 C++17 标准；同时修复 `expandVars` 误吞步骤脚本 `${...}` 的问题，未知 `{...}` 现与 Rust `expand_with` 一样原样保留）；PHP 7.4 macOS libxml2 2.15 的 const 回调/错误结构/头文件/`ATTRIBUTE_UNUSED` 兼容步骤；PHP 5.6 macOS zlib 模块入口改用 `ZEND_GINIT` 宏；PHP 5.6 macOS arm64 `GD build test failed`（bundled libgd 的 `AC_RUN_IFELSE`）改为 PHP <8.0 统一 external libgd（`--with-gd={gd_prefix}` / `--with-external-gd`，`gd.h` 进入 `requires_libs`）；Apache Linux make `EXTRA_LIBS` 覆盖丢失 pcre/zlib/math（改为 `LDFLAGS` 注入 `-lcrypt`）；Apache macOS 误链 apr-util 自带 OpenSSL 4（`platform_ldflags` 置前 legacy `-L`，并包装 `apu-1-config` 过滤 openssl 路径）；`config.log` 摘要仅归因本次 configure 最后失败检查块并补充 `AC_TRY_RUN` 运行时原文。预热 x64（`npm ci` 访问 `registry.npmjs.org` DNS ENOTFOUND）与维护中 macOS x64 PHP 8.2/8.3（Homebrew 源码依赖 `ftp.gnu.org` 超时）以及 PHP 8.6.1 x64（被取消）为外部网络/取消，无清单改动；待推送后新一轮 CI 复验；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
 
 ## 注意

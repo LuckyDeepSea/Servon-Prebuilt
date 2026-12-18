@@ -99,22 +99,22 @@ args = [
   "?if:ver>=2.2:--enable-filter",
 ]
 cwd = "{src}"
-# 旧 Apache 2.0 的 mod_ssl 需要 OpenSSL 0.9 的 STACK 类型（{platform_cflags}）
-env = { CFLAGS = "-O2 -g -std=gnu17 {platform_cflags} -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types" }
+# 旧 Apache 2.0 的 mod_ssl 需要 OpenSSL 0.9 的 STACK 类型（{platform_cflags}）；
+# platform_ldflags：EOL 旧 OpenSSL 的 -L 必须排在 apr-util 自带的 OpenSSL 库路径之前，Linux 另含 -lcrypt
+env = { CFLAGS = "-O2 -g -std=gnu17 {platform_cflags} -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types", LDFLAGS = "{platform_ldflags}" }
 timeout_secs = 900
 
 [[build.steps]]
 label = "编译"
 program = "make"
-# configure 会保留传入的 LIBS 给 httpd，但 support 工具（htpasswd 等）链接只读 EXTRA_LIBS
-args = ["?if:jobs:-j{jobs}", "?if:platform_libs:EXTRA_LIBS={platform_libs}"]
+args = ["?if:jobs:-j{jobs}"]
 cwd = "{src}"
 timeout_secs = 1800
 
 [[build.steps]]
 label = "安装"
 program = "make"
-args = ["install", "?if:platform_libs:EXTRA_LIBS={platform_libs}"]
+args = ["install"]
 cwd = "{src}"
 timeout_secs = 600
 
