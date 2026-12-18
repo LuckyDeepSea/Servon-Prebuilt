@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import {
   BREW_FORMULA,
+  conditionalValue,
   MACOS_SYSTEM_LIBS,
   parseArgs,
   resolveBrewFormula,
@@ -76,7 +77,10 @@ for (const { service, version } of targets) {
     formulas.add(explicit ?? BREW_FORMULA[key]?.[0] ?? key);
   };
 
-  for (const header of build.requires_libs ?? []) pick(header);
+  for (const header of build.requires_libs ?? []) {
+    const lib = conditionalValue(header, { version });
+    if (lib !== null) pick(lib);
+  }
   for (const tool of build.requires ?? []) {
     const formula = resolveBrewFormula(tool, version, build) ?? BREW_FORMULA[tool]?.[0];
     if (formula) formulas.add(formula);

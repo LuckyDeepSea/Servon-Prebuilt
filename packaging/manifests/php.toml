@@ -92,6 +92,8 @@ requires_libs = [
   "oniguruma.h",
   "libpq-fe.h",
   "png.h",
+  # PHP 7.4 改用 external libgd 避开旧 PHP_TEST_BUILD 的 AC_RUN_IFELSE 兼容问题
+  "?if:ver>=7.4&&ver<8.0:gd.h",
 ]
 notes = "源码构建需要 libxml2、OpenSSL、curl、zlib、libzip、ICU 等开发库；缺少时 configure 会给出明确报错"
 
@@ -108,19 +110,27 @@ program = "./configure"
 args = [
   "--prefix={prefix}",
   "--enable-fpm",
-  "--with-openssl",
-  "--with-curl",
-  "--with-zlib",
+  "?if:!legacy_openssl:--with-openssl",
+  "?if:legacy_openssl:--with-openssl={legacy_openssl}",
+  "?if:curl_prefix:--with-curl={curl_prefix}",
+  # PHP < 7.4 的 zlib/gd configure 接受 DIR（macOS SDK / Homebrew 头文件需要显式前缀）；>=7.4 改用 pkg-config
+  "?if:ver<7.4&&zlib_prefix:--with-zlib={zlib_prefix}",
+  "?if:ver<7.4&&zlib_prefix:--with-zlib-dir={zlib_prefix}",
+  "?if:ver<7.4&&png_prefix:--with-png-dir={png_prefix}",
+  "?if:ver>=7.4:--with-zlib",
   "--with-mysqli",
   "--with-pdo-mysql",
-  "--with-pdo-pgsql",
+  "?if:libpq-fe_prefix:--with-pdo-pgsql={libpq-fe_prefix}",
   "--enable-mbstring",
   "--enable-sockets",
   "--enable-exif",
   "--enable-bcmath",
-  "--with-zip",
+  "?if:ver<7.4:--enable-zip",
+  "?if:ver>=7.4:--with-zip",
   "--enable-intl",
-  "--enable-gd",
+  "?if:ver<7.4:--with-gd",
+  "?if:ver>=7.4:--enable-gd",
+  "?if:ver>=7.4&&ver<8.0:--with-external-gd",
   # macOS 的 iconv 在 libSystem 里，configure 探测不到；brew 的 libiconv 存在时才加这个参数
   "?if:iconv_prefix:--with-iconv={iconv_prefix}",
 ]
@@ -183,7 +193,9 @@ pm.min_spare_servers = {{ fields.pm_min_spare_servers }}
 pm.max_spare_servers = {{ fields.pm_max_spare_servers }}
 pm.max_requests = {{ fields.pm_max_requests }}
 catch_workers_output = yes
+{% if version_ge(version, '7.3') %}
 decorate_workers_output = no
+{% endif %}
 clear_env = no
 php_admin_value[memory_limit] = {{ fields.memory_limit }}
 php_admin_value[upload_max_filesize] = {{ fields.upload_max_filesize }}
@@ -205,9 +217,13 @@ display_errors = {{ 'On' if fields.display_errors else 'Off' }}
 error_reporting = E_ALL
 date.timezone = {{ fields.timezone }}
 expose_php = {{ 'On' if fields.expose_php else 'Off' }}
+{% if version_ge(version, '5.3.9') %}
 max_input_vars = {{ fields.max_input_vars }}
+{% endif %}
+{% if version_ge(version, '5.5') %}
 opcache.enable = {{ 1 if fields.opcache_enable else 0 }}
 opcache.memory_consumption = {{ fields.opcache_memory_mb }}
+{% endif %}
 '''
 
 [[config.fields]]
@@ -327,6 +343,7 @@ key = "opcache_enable"
 label = "OPcache"
 field_type = "boolean"
 default = true
+min_version = "5.5"
 
 [[config.fields]]
 key = "opcache_memory_mb"
@@ -336,6 +353,7 @@ default = 128
 min = 8
 max = 2048
 unit = "MB"
+min_version = "5.5"
 
 [[config.fields]]
 key = "fpm_log_level"
@@ -365,6 +383,7 @@ field_type = "number"
 default = 1000
 min = 1
 max = 100000
+min_version = "5.3.9"
 description = "单个请求最多接受的输入变量数，大型表单 / 复杂参数建议调大"
 
 # PHP 官方 releases JSON：分支 -> source[].filename / sha256

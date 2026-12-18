@@ -1,0 +1,106 @@
+name: 准备 EOL 旧依赖
+description: 恢复/构建 OpenSSL 1.0.2u、1.1.1w 与 PCRE1（仅 EOL 分支使用，写入 SERVON_LEGACY_* 环境变量）
+
+inputs:
+  service:
+    description: 服务 id（all 表示预热全部旧依赖）
+    required: true
+  version:
+    description: 版本号（service=all 时留空）
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: 恢复 EOL 旧依赖缓存
+      uses: actions/cache@v6
+      with:
+        path: ~/.servon-legacy
+        key: servon-legacy-v2-${{ runner.os }}-${{ runner.arch }}
+
+    - name: 构建/复用 EOL 旧依赖
+      shell: bash
+      env:
+        IN_SERVICE: ${{ inputs.service }}
+        IN_VERSION: ${{ inputs.version }}
+      run: |
+        # 仅比较数字段（版本形如 1.25.1 / 2.4.10）；低于目标返回 0
+        version_lt() {
+          local IFS='.'
+          local -a a=($1)
+          local -a b=($2)
+          local i x y
+          for i in 0 1 2 3; do
+            x="${a[$i]:-0}"; y="${b[$i]:-0}"
+            if [ "$x" -lt "$y" ]; then return 0; fi
+            if [ "$x" -gt "$y" ]; then return 1; fi
+          done
+          return 1
+        }
+
+        kinds=""
+        openssl_kind=""
+        if [ "$IN_SERVICE" = "all" ]; then
+          kinds="all"
+        else
+          case "$IN_SERVICE" in
+            apache)
+              case "$IN_VERSION" in
+                2.4.*) ;;
+                2.[23].*) kinds="openssl10 pcre1"; openssl_kind=openssl10 ;;
+                *) kinds="openssl10"; openssl_kind=openssl10 ;;
+              esac
+              ;;
+            nginx)
+              # nginx < 1.25 不支持 OpenSSL 3 的 QUIC API，也没必要用系统 3.x；
+              # 使用缓存的 1.1.1 提高旧版编译兼容性
+              if version_lt "$IN_VERSION" "1.25.0"; then
+                kinds="openssl11"; openssl_kind=openssl11
+              fi
+              ;;
+            php)
+              case "$IN_VERSION" in
+                5.*|7.0.*|7.1.*|7.2.*|7.3.*) kinds="openssl10"; openssl_kind=openssl10 ;;
+                7.*|8.0.*) kinds="openssl11"; openssl_kind=openssl11 ;;
+              esac
+              ;;
+            ruby)
+              case "$IN_VERSION" in
+                1.*|2.[0-4].*) kinds="openssl10"; openssl_kind=openssl10 ;;
+                2.[5-7].*|3.0.*) kinds="openssl11"; openssl_kind=openssl11 ;;
+              esac
+              ;;
+          esac
+        fi
+
+        echo "SERVON_EOL=1" >> "$GITHUB_ENV"
+        if [ -n "$kinds" ]; then
+          bash packaging/eol-deps.sh "$HOME/.servon-legacy" $kinds
+          if [ -n "$openssl_kind" ]; then
+            chosen="$HOME/.servon-legacy/$openssl_kind"
+            if [ -x "$chosen/bin/openssl" ]; then
+              echo "SERVON_LEGACY_OPENSSL=$chosen" >> "$GITHUB_ENV"
+              echo "EOL 使用旧 OpenSSL：$chosen"
+            fi
+          fi
+          if printf ' %s ' "$kinds" | grep -q ' pcre1 '; then
+            echo "SERVON_LEGACY_PCRE=$HOME/.servon-legacy/pcre1" >> "$GITHUB_ENV"
+          fi
+        fi
+
+        # 旧版 Apache/APR 的 config.guess/sub 不认 aarch64 等新架构：用系统的替换
+        if [ "$(uname -s)" = "Darwin" ]; then
+          guess="$(find /usr/local/share /opt/homebrew/share -name config.guess 2>/dev/null | head -1 || true)"
+          if [ -z "$guess" ]; then
+            brew list automake >/dev/null 2>&1 || brew install automake >/dev/null 2>&1 || true
+            guess="$(find /usr/local/share /opt/homebrew/share -name config.guess 2>/dev/null | head -1 || true)"
+          fi
+        else
+          guess=/usr/share/misc/config.guess
+        fi
+        if [ -n "${guess:-}" ] && [ -f "$guess" ]; then
+          sub="${guess%config.guess}config.sub"
+          echo "SERVON_CONFIG_GUESS=$guess" >> "$GITHUB_ENV"
+          if [ -f "$sub" ]; then echo "SERVON_CONFIG_SUB=$sub" >> "$GITHUB_ENV"; fi
+        fi

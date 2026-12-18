@@ -122,7 +122,7 @@ field_type = "select"
 default = "utf8mb4"
 options = [
   { value = "utf8mb4", label = "utf8mb4（推荐）" },
-  { value = "utf8mb3", label = "utf8mb3" },
+  { value = "utf8mb3", label = "utf8mb3", min_version = "10.6" },
 ]
 
 [[config.fields]]

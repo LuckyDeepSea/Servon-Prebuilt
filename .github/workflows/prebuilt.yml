@@ -19,6 +19,11 @@ on:
         description: '每条发行线构建最新几个版本（默认 1）'
         required: false
         default: '1'
+      include_eol:
+        description: '是否规划 EOL 历史发行线（默认 true：拆成独立 EOL 分支并走旧 runner；false 时只构建维护中版本）'
+        type: boolean
+        required: false
+        default: true
       force:
         description: '忽略已发布索引，把本轮选中的服务全部重编（含已发布的版本）'
         type: boolean
@@ -60,6 +65,40 @@ on:
           - ubuntu-26.04-arm
           - ubuntu-24.04-arm
           - ubuntu-22.04-arm
+      eol_macos_x64_runner:
+        description: 'EOL 分支 macOS x64 runner（旧系统；默认 macos-15-intel）'
+        type: choice
+        required: false
+        default: 'macos-15-intel'
+        options:
+          - macos-15-intel
+          - macos-26-intel
+      eol_macos_arm64_runner:
+        description: 'EOL 分支 macOS arm64 runner（旧系统；默认 macos-15）'
+        type: choice
+        required: false
+        default: 'macos-15'
+        options:
+          - macos-15
+          - macos-26
+      eol_linux_x64_runner:
+        description: 'EOL 分支 Linux x64 runner（旧系统；默认 ubuntu-22.04）'
+        type: choice
+        required: false
+        default: 'ubuntu-22.04'
+        options:
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - ubuntu-26.04
+      eol_linux_arm_runner:
+        description: 'EOL 分支 Linux arm64 runner（旧系统；默认 ubuntu-22.04-arm）'
+        type: choice
+        required: false
+        default: 'ubuntu-22.04-arm'
+        options:
+          - ubuntu-22.04-arm
+          - ubuntu-24.04-arm
+          - ubuntu-26.04-arm
   schedule:
     - cron: '0 4 * * 1'   # 每周一自动跑一轮
 
@@ -82,13 +121,21 @@ jobs:
       matrix_macos_arm64: ${{ steps.plan.outputs.matrix_macos_arm64 }}
       matrix_macos_x64: ${{ steps.plan.outputs.matrix_macos_x64 }}
       matrix_other: ${{ steps.plan.outputs.matrix_other }}
+      matrix_eol_macos_arm64: ${{ steps.plan.outputs.matrix_eol_macos_arm64 }}
+      matrix_eol_macos_x64: ${{ steps.plan.outputs.matrix_eol_macos_x64 }}
+      matrix_eol_other: ${{ steps.plan.outputs.matrix_eol_other }}
       targets: ${{ steps.plan.outputs.targets }}
+      targets_eol: ${{ steps.plan.outputs.targets_eol }}
       empty: ${{ steps.plan.outputs.empty }}
       # 校验过的 runner 标签：`runs-on` 会直接使用，必须是白名单内的已知标签。
       # workflow_dispatch 的 choice 只在 UI 里限死选项，经 API 触发时 inputs 不做枚举校验，
       # 原样传给 runs-on 会让任意标签（含 self-hosted）被接受。
       runner_macos_arm64: ${{ steps.runners.outputs.macos_arm64 }}
       runner_macos_x64: ${{ steps.runners.outputs.macos_x64 }}
+      runner_eol_macos_arm64: ${{ steps.runners.outputs.eol_macos_arm64 }}
+      runner_eol_macos_x64: ${{ steps.runners.outputs.eol_macos_x64 }}
+      runner_eol_linux_x64: ${{ steps.runners.outputs.eol_linux_x64 }}
+      runner_eol_linux_arm: ${{ steps.runners.outputs.eol_linux_arm }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -119,6 +166,10 @@ jobs:
           IN_MACOS_X64: ${{ github.event.inputs.macos_x64_runner }}
           IN_LINUX_X64: ${{ github.event.inputs.linux_x64_runner }}
           IN_LINUX_ARM: ${{ github.event.inputs.linux_arm_runner }}
+          IN_EOL_MACOS_ARM64: ${{ github.event.inputs.eol_macos_arm64_runner }}
+          IN_EOL_MACOS_X64: ${{ github.event.inputs.eol_macos_x64_runner }}
+          IN_EOL_LINUX_X64: ${{ github.event.inputs.eol_linux_x64_runner }}
+          IN_EOL_LINUX_ARM: ${{ github.event.inputs.eol_linux_arm_runner }}
         run: |
           # 只接受下列已知标签；空值回落到默认，其它值直接让 job 失败。
           #
@@ -140,16 +191,29 @@ jobs:
           LX64="$IN_LINUX_X64";      [ -n "$LX64" ] || LX64='ubuntu-latest'
           LARM="$IN_LINUX_ARM";      [ -n "$LARM" ] || LARM='ubuntu-26.04-arm'
 
+          EARM="$IN_EOL_MACOS_ARM64"; [ -n "$EARM" ] || EARM='macos-15'
+          EX64="$IN_EOL_MACOS_X64";   [ -n "$EX64" ] || EX64='macos-15-intel'
+          ELX64="$IN_EOL_LINUX_X64";  [ -n "$ELX64" ] || ELX64='ubuntu-22.04'
+          ELARM="$IN_EOL_LINUX_ARM";  [ -n "$ELARM" ] || ELARM='ubuntu-22.04-arm'
+
           check 'macOS arm64 runner' "$ARM"  macos-26 macos-15 macos-latest || exit 1
           check 'macOS x64 runner'   "$X64"  macos-26-intel macos-15-intel || exit 1
           check 'Linux x64 runner'   "$LX64" ubuntu-latest ubuntu-26.04 ubuntu-24.04 ubuntu-22.04 || exit 1
           check 'Linux arm runner'   "$LARM" ubuntu-26.04-arm ubuntu-24.04-arm ubuntu-22.04-arm || exit 1
+          check 'EOL macOS arm64 runner' "$EARM" macos-15 macos-26 || exit 1
+          check 'EOL macOS x64 runner'   "$EX64" macos-15-intel macos-26-intel || exit 1
+          check 'EOL Linux x64 runner'   "$ELX64" ubuntu-22.04 ubuntu-24.04 ubuntu-26.04 || exit 1
+          check 'EOL Linux arm runner'   "$ELARM" ubuntu-22.04-arm ubuntu-24.04-arm ubuntu-26.04-arm || exit 1
 
           {
             echo "macos_arm64=$ARM"
             echo "macos_x64=$X64"
             echo "linux_x64=$LX64"
             echo "linux_arm=$LARM"
+            echo "eol_macos_arm64=$EARM"
+            echo "eol_macos_x64=$EX64"
+            echo "eol_linux_x64=$ELX64"
+            echo "eol_linux_arm=$ELARM"
           } >> "$GITHUB_OUTPUT"
           # 变量一律写 ${VAR}：紧跟全角标点时 `$VAR；` 会把标点当成变量名的一部分，
           # bash 找不到该变量就展开成空，日志会静默缺字段（实测踩过）。
@@ -166,12 +230,17 @@ jobs:
           MACOS_ARM64_RUNNER: ${{ steps.runners.outputs.macos_arm64 }}
           LINUX_X64_RUNNER: ${{ steps.runners.outputs.linux_x64 }}
           LINUX_ARM_RUNNER: ${{ steps.runners.outputs.linux_arm }}
+          EOL_MACOS_X64_RUNNER: ${{ steps.runners.outputs.eol_macos_x64 }}
+          EOL_MACOS_ARM64_RUNNER: ${{ steps.runners.outputs.eol_macos_arm64 }}
+          EOL_LINUX_X64_RUNNER: ${{ steps.runners.outputs.eol_linux_x64 }}
+          EOL_LINUX_ARM_RUNNER: ${{ steps.runners.outputs.eol_linux_arm }}
           # 输入一律经 env 传入：直接插进 `run: |` 的 `${{ }}` 会在 shell 解析**之前**展开，
           # 值里的 `"` 能闭合引号并注入 `$( )`——数组只防分词，防不住这个。
           IN_LINES: ${{ github.event.inputs.lines || '2' }}
           IN_PER_LINE: ${{ github.event.inputs.per_line || '1' }}
           IN_SERVICES: ${{ github.event.inputs.services }}
           IN_FORCE: ${{ github.event.inputs.force }}
+          IN_INCLUDE_EOL: ${{ github.event.inputs.include_eol || 'true' }}
         run: |
           ARGS=(--lines="$IN_LINES" --per-line="$IN_PER_LINE")
           if [ -n "$IN_SERVICES" ]; then
@@ -179,6 +248,9 @@ jobs:
           fi
           if [ "$IN_FORCE" = "true" ]; then
             ARGS+=(--force-build all)
+          fi
+          if [ "$IN_INCLUDE_EOL" = "false" ]; then
+            ARGS+=(--exclude-eol)
           fi
           # 注意：本步骤在 packaging/ 下运行，而上面的索引下载在仓库根，必须用绝对路径
           INDEX="$GITHUB_WORKSPACE/dist/index.json"
@@ -188,7 +260,8 @@ jobs:
           else
             echo "未找到已发布索引，本轮不跳过任何版本"
           fi
-          # plan.mjs 会直接把 matrix_macos_arm64 / matrix_macos_x64 / matrix_other / targets / empty 写进 $GITHUB_OUTPUT
+          # plan.mjs 会直接把维护中 / EOL 的矩阵输出（matrix_macos_arm64 / matrix_macos_x64 / matrix_other /
+          # matrix_eol_* / targets / targets_eol / empty）写进 $GITHUB_OUTPUT
           if ! node plan.mjs "${ARGS[@]}" >/dev/null 2>plan.log; then
             cat plan.log
             exit 1
@@ -254,6 +327,174 @@ jobs:
         uses: ./.github/actions/warm-brew
         with:
           targets: ${{ needs.plan.outputs.targets }}
+
+  warm-eol-macos-arm64:
+    name: "🔥 预热 Homebrew EOL（arm64）"
+    needs: plan
+    if: needs.plan.outputs.matrix_eol_macos_arm64 != '{"include":[]}'
+    runs-on: ${{ needs.plan.outputs.runner_eol_macos_arm64 }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: 准备 EOL 旧依赖（OpenSSL 1.0.2/1.1.1 + PCRE1）
+        uses: ./.github/actions/eol-deps
+        with:
+          service: all
+      - name: 预热 Homebrew（恢复缓存 + 安装公式）
+        uses: ./.github/actions/warm-brew
+        with:
+          targets: ${{ needs.plan.outputs.targets_eol }}
+          variant: eol
+
+  warm-eol-macos-x64:
+    name: "🔥 预热 Homebrew EOL（x64）"
+    needs: plan
+    if: needs.plan.outputs.matrix_eol_macos_x64 != '{"include":[]}'
+    runs-on: ${{ needs.plan.outputs.runner_eol_macos_x64 }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: 准备 EOL 旧依赖（OpenSSL 1.0.2/1.1.1 + PCRE1）
+        uses: ./.github/actions/eol-deps
+        with:
+          service: all
+      - name: 预热 Homebrew（恢复缓存 + 安装公式）
+        uses: ./.github/actions/warm-brew
+        with:
+          targets: ${{ needs.plan.outputs.targets_eol }}
+          variant: eol
+
+  warm-eol-linux-x64:
+    name: "🔥 预热 EOL 旧依赖（linux-x64）"
+    needs: plan
+    if: needs.plan.outputs.matrix_eol_other != '{"include":[]}'
+    runs-on: ${{ needs.plan.outputs.runner_eol_linux_x64 }}
+    timeout-minutes: 120
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 准备 EOL 旧依赖（OpenSSL 1.0.2/1.1.1 + PCRE1）
+        uses: ./.github/actions/eol-deps
+        with:
+          service: all
+
+  warm-eol-linux-arm:
+    name: "🔥 预热 EOL 旧依赖（linux-arm64）"
+    needs: plan
+    if: needs.plan.outputs.matrix_eol_other != '{"include":[]}'
+    runs-on: ${{ needs.plan.outputs.runner_eol_linux_arm }}
+    timeout-minutes: 120
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 准备 EOL 旧依赖（OpenSSL 1.0.2/1.1.1 + PCRE1）
+        uses: ./.github/actions/eol-deps
+        with:
+          service: all
+
+  build-eol-macos-arm64:
+    name: "🏗️ EOL ${{ matrix.service }} ${{ matrix.version }} · macos-arm64"
+    needs: [plan, warm-eol-macos-arm64]
+    if: ${{ !cancelled() && needs.plan.outputs.matrix_eol_macos_arm64 != '{"include":[]}' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix_eol_macos_arm64) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: 安装依赖并构建免编译包
+        uses: ./.github/actions/build
+        with:
+          service: ${{ matrix.service }}
+          version: ${{ matrix.version }}
+          target_os: ${{ matrix.target_os }}
+          arch: ${{ matrix.arch }}
+          base_url: ${{ env.RELEASE_BASE_URL }}
+          eol: true
+
+  build-eol-macos-x64:
+    name: "🏗️ EOL ${{ matrix.service }} ${{ matrix.version }} · macos-x64"
+    needs: [plan, warm-eol-macos-x64]
+    if: ${{ !cancelled() && needs.plan.outputs.matrix_eol_macos_x64 != '{"include":[]}' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix_eol_macos_x64) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: 安装依赖并构建免编译包
+        uses: ./.github/actions/build
+        with:
+          service: ${{ matrix.service }}
+          version: ${{ matrix.version }}
+          target_os: ${{ matrix.target_os }}
+          arch: ${{ matrix.arch }}
+          base_url: ${{ env.RELEASE_BASE_URL }}
+          eol: true
+
+  build-eol:
+    name: "🏗️ EOL ${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
+    needs: [plan, warm-eol-linux-x64, warm-eol-linux-arm]
+    if: ${{ !cancelled() && needs.plan.outputs.matrix_eol_other != '{"include":[]}' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix_eol_other) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: 构建免编译包
+        uses: ./.github/actions/build
+        with:
+          service: ${{ matrix.service }}
+          version: ${{ matrix.version }}
+          target_os: ${{ matrix.target_os }}
+          arch: ${{ matrix.arch }}
+          base_url: ${{ env.RELEASE_BASE_URL }}
+          eol: true
 
   build-macos-arm64:
     name: "🏗️ ${{ matrix.service }} ${{ matrix.version }} · macos-arm64"
@@ -344,7 +585,7 @@ jobs:
 
   publish:
     name: "🚀 发布（合并索引 + 上传 + 校验）"
-    needs: [plan, build-macos-arm64, build-macos-x64, build]
+    needs: [plan, build-macos-arm64, build-macos-x64, build, build-eol-macos-arm64, build-eol-macos-x64, build-eol]
     # 部分构建失败也要把成功的产物发出去（否则一次失败会让整轮白跑）
     if: ${{ !cancelled() && needs.plan.outputs.empty != 'true' }}
     runs-on: ubuntu-latest

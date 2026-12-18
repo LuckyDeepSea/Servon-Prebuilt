@@ -102,8 +102,10 @@ port {{ ports.client }}
 dir {{ paths.data }}
 dbfilename dump.rdb
 {% if fields.save %}
-save {{ fields.save }}
-{% else %}
+{% for rule in pairs(fields.save) %}
+save {{ rule }}
+{% endfor %}
+{% elif version_ge(version, '2.6') %}
 save ""
 {% endif %}
 appendonly {{ 'yes' if fields.appendonly else 'no' }}
@@ -114,7 +116,9 @@ loglevel {{ fields.loglevel }}
 maxmemory {{ fields.maxmemory }}
 maxmemory-policy {{ fields.maxmemory_policy }}
 databases {{ fields.databases }}
+{% if version_ge(version, '3.2') %}
 protected-mode yes
+{% endif %}
 daemonize no
 logfile ""
 {% if password %}
@@ -138,7 +142,7 @@ options = [
   { value = "noeviction", label = "noeviction（默认）" },
   { value = "allkeys-lru", label = "allkeys-lru" },
   { value = "volatile-lru", label = "volatile-lru" },
-  { value = "allkeys-lfu", label = "allkeys-lfu" },
+  { value = "allkeys-lfu", label = "allkeys-lfu", min_version = "4.0" },
   { value = "volatile-ttl", label = "volatile-ttl" },
 ]
 
@@ -147,7 +151,7 @@ key = "save"
 label = "RDB 快照策略"
 field_type = "string"
 default = "900 1 300 10 60 10000"
-description = "格式：<秒> <变更数>，多个规则用空格分隔；留空表示关闭"
+description = "格式：<秒> <变更数>，多个规则用空格分隔（<=6.x 会逐条写 save 指令）；留空表示关闭（<2.6 无法用空值关闭）"
 
 [[config.fields]]
 key = "appendonly"

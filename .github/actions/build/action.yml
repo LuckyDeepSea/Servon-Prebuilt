@@ -17,6 +17,10 @@ inputs:
   base_url:
     description: 产物下载地址前缀
     required: true
+  eol:
+    description: 是否 EOL 分支构建（旧 runner / 兼容依赖）
+    required: false
+    default: false
 
 runs:
   using: composite
@@ -34,14 +38,35 @@ runs:
         sudo apt-get install -y build-essential patchelf file pkg-config flex bison \
           libpcre2-dev zlib1g-dev libssl-dev libxml2-dev libcurl4-openssl-dev \
           libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev \
-          libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
+          libgd-dev libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
           libevent-dev libargon2-dev libnghttp2-dev libgmp-dev \
           libapr1-dev libaprutil1-dev
+        if [ "$IN_EOL" = "true" ]; then
+          # Apache < 2.4 旧版本仍依赖 PCRE1；Ubuntu 22.04 仓库仍有 libpcre3-dev
+          sudo apt-get install -y libpcre3-dev autotools-dev || echo "::warning::EOL 依赖安装失败，旧版可能无法构建"
+          # PHP 5.6/7.4 的旧 configure 在 Debian 多架构下只找 /usr/include/curl
+          for multi in /usr/include/x86_64-linux-gnu/curl /usr/include/aarch64-linux-gnu/curl; do
+            if [ -d "$multi" ] && [ ! -e /usr/include/curl ]; then
+              sudo ln -s "$multi" /usr/include/curl || true
+            fi
+          done
+        fi
+      env:
+        IN_EOL: ${{ inputs.eol }}
+
+    - name: 准备 EOL 旧依赖（OpenSSL / PCRE1）
+      if: ${{ inputs.eol == 'true' || inputs.eol == true }}
+      uses: ./.github/actions/eol-deps
+      with:
+        service: ${{ inputs.service }}
+        version: ${{ inputs.version }}
 
     # Homebrew 缓存：命中后 brew install 基本是空操作（预热 job 已把公式装好）
     - name: 恢复 Homebrew 缓存（macOS）
       if: runner.os == 'macOS'
       uses: ./.github/actions/brew-cache
+      with:
+        variant: ${{ (inputs.eol == 'true' || inputs.eol == true) && 'eol' || 'maintained' }}
     - name: 按清单推导需要的 Homebrew 公式（macOS）
       if: runner.os == 'macOS'
       id: deps

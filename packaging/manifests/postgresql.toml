@@ -76,7 +76,17 @@ port = "client"
 [[init.steps]]
 label = "初始化数据目录（initdb）"
 program = "{bin:init}"
-args = ["-D", "{data}", "-U", "{user}", "-E", "UTF8", "--locale=C", "--auth-local=trust", "--auth-host=scram-sha-256", "--pwfile={pwfile}"]
+args = [
+  "-D", "{data}", "-U", "{user}", "-E", "UTF8", "--locale=C",
+  # PostgreSQL 9.1+ 区分本地/主机认证；<9.1 只能用 -A 统一指定
+  "?if:ver>=9.1:--auth-local=trust",
+  "?if:ver<9.1:-A",
+  "?if:ver<9.1:md5",
+  # scram-sha-256 从 PostgreSQL 10 开始支持；旧版使用 md5
+  "?if:ver>=9.1&&ver<10:--auth-host=md5",
+  "?if:ver>=10:--auth-host=scram-sha-256",
+  "--pwfile={pwfile}",
+]
 timeout_secs = 600
 
 [config]
@@ -94,16 +104,30 @@ work_mem = '{{ fields.work_mem }}'
 maintenance_work_mem = '{{ fields.maintenance_work_mem }}'
 effective_cache_size = '{{ fields.effective_cache_size }}'
 wal_level = {{ fields.wal_level }}
+{% if version_ge(version, '9.5') %}
 max_wal_size = '{{ fields.max_wal_size }}'
+{% endif %}
 log_min_messages = {{ fields.log_min_messages }}
 log_connections = {{ 'on' if fields.log_connections else 'off' }}
+{% if version_ge(version, '10') %}
 password_encryption = {{ fields.password_encryption }}
+{% endif %}
+{% if version_ge(version, '8.0') %}
 log_timezone = '{{ fields.timezone }}'
+{% endif %}
 timezone = '{{ fields.timezone }}'
+{% if version_ge(version, '8.0') %}
 logging_collector = off
+{% else %}
+redirect_stderr = off
+{% endif %}
 lc_messages = 'C'
 {% if os != 'windows' %}
+{% if version_ge(version, '9.3') %}
 unix_socket_directories = '{{ paths.etc }}'
+{% else %}
+unix_socket_directory = '{{ paths.etc }}'
+{% endif %}
 {% endif %}
 '''
 
@@ -149,8 +173,10 @@ default = "replica"
 restart = "restart"
 options = [
   { value = "minimal", label = "minimal" },
-  { value = "replica", label = "replica（默认）" },
-  { value = "logical", label = "logical" },
+  { value = "replica", label = "replica（默认）", min_version = "9.6" },
+  { value = "logical", label = "logical", min_version = "9.4" },
+  { value = "archive", label = "archive（旧版）", max_version = "9.5" },
+  { value = "hot_standby", label = "hot_standby（旧版）", max_version = "9.5" },
 ]
 
 [[config.fields]]
@@ -158,6 +184,7 @@ key = "max_wal_size"
 label = "WAL 上限"
 field_type = "string"
 default = "1GB"
+min_version = "9.5"
 
 [[config.fields]]
 key = "log_min_messages"
@@ -194,6 +221,7 @@ key = "password_encryption"
 label = "密码加密方式"
 field_type = "select"
 default = "scram-sha-256"
+min_version = "10"
 options = [
   { value = "scram-sha-256", label = "scram-sha-256（推荐）" },
   { value = "md5", label = "md5（旧客户端兼容）" },
@@ -239,7 +267,7 @@ notes = "Linux 使用官方源码构建：需要 C 编译器与 make；不依赖
 [[build.steps]]
 label = "配置"
 program = "./configure"
-args = ["--prefix={prefix}", "--without-readline", "--without-zlib", "--without-icu"]
+args = ["--prefix={prefix}", "--without-readline", "--without-zlib", "?if:ver>=15:--without-icu"]
 cwd = "{src}"
 timeout_secs = 900
 

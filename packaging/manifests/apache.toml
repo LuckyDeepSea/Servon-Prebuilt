@@ -80,8 +80,26 @@ openssl = [
 [[build.steps]]
 label = "配置"
 program = "./configure"
-args = ["--prefix={prefix}", "--enable-so", "--enable-ssl", "--enable-http2", "--with-mpm=event", "--enable-rewrite", "--enable-proxy", "--enable-proxy-fcgi", "--enable-deflate", "?if:zlib_prefix:--with-z={zlib_prefix}", "--enable-headers", "--enable-expires", "--enable-filter"]
+args = [
+  "--prefix={prefix}",
+  "?if:legacy_openssl:--with-ssl={legacy_openssl}",
+  # Apache 2.0 自带 bundled PCRE，不接受 --with-pcre；2.2/2.3 需要 legacy PCRE1
+  "?if:legacy_pcre&&ver>=2.2:--with-pcre={legacy_pcre}",
+  "--enable-so",
+  "--enable-ssl",
+  "?if:ver>=2.4.17:--enable-http2",
+  "?if:ver>=2.4:--with-mpm=event",
+  "--enable-rewrite",
+  "--enable-proxy",
+  "?if:ver>=2.4.10:--enable-proxy-fcgi",
+  "--enable-deflate",
+  "?if:zlib_prefix:--with-z={zlib_prefix}",
+  "--enable-headers",
+  "--enable-expires",
+  "?if:ver>=2.2:--enable-filter",
+]
 cwd = "{src}"
+env = { CFLAGS = "-O2 -g -std=gnu17 -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types" }
 timeout_secs = 900
 
 [[build.steps]]
@@ -140,15 +158,17 @@ ServerTokens {{ 'On' if fields.server_tokens else 'Prod' }}
 Timeout {{ fields.timeout }}
 KeepAliveTimeout {{ fields.keep_alive_timeout }}
 
-# MPM 已由 `--with-mpm=event` **静态编译**进 httpd（`httpd -l` 可见 event.c），
-# 不存在 mod_mpm_event.so —— 写 LoadModule 会直接启动失败：
-#   Cannot load modules/mod_mpm_event.so into server (no such file)
-# 本清单只声明 macOS / Linux 平台（无 Windows 平台模板），所以这里没有 Windows 分支。
-# 将来若加 Windows：需在 configure 参数里启用共享 MPM（mod_mpm_winnt 是共享模块，
-# 不是静态编译），并在此处按 os 条件加载 mpm_winnt_module。
-# 注意：模板注释里不要写 Jinja 标签，容易被误认为会被渲染。
+# MPM 在支持的平台上静态编译进 httpd，不能再 LoadModule mpm_*；
+# 2.4 用 event，2.2/2.0 用各自的默认 MPM。本清单只声明 macOS / Linux 平台。
+{% if version_ge(version, '2.4') %}
 LoadModule authz_core_module modules/mod_authz_core.so
 LoadModule unixd_module modules/mod_unixd.so
+{% elif version_ge(version, '2.2') %}
+LoadModule authz_host_module modules/mod_authz_host.so
+LoadModule authz_default_module modules/mod_authz_default.so
+{% else %}
+LoadModule access_module modules/mod_access.so
+{% endif %}
 LoadModule dir_module modules/mod_dir.so
 LoadModule mime_module modules/mod_mime.so
 LoadModule log_config_module modules/mod_log_config.so
@@ -156,13 +176,19 @@ LoadModule alias_module modules/mod_alias.so
 LoadModule rewrite_module modules/mod_rewrite.so
 LoadModule proxy_module modules/mod_proxy.so
 LoadModule proxy_http_module modules/mod_proxy_http.so
+{% if version_ge(version, '2.4.10') %}
 LoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so
+{% endif %}
 LoadModule ssl_module modules/mod_ssl.so
+{% if version_ge(version, '2.4.17') %}
 LoadModule http2_module modules/mod_http2.so
+{% endif %}
 LoadModule headers_module modules/mod_headers.so
 LoadModule expires_module modules/mod_expires.so
 # mod_filter 必须先于 mod_deflate 加载；站点 gzip 通过 <IfModule mod_deflate.c> 生效
+{% if version_ge(version, '2.2') %}
 LoadModule filter_module modules/mod_filter.so
+{% endif %}
 LoadModule deflate_module modules/mod_deflate.so
 LoadModule autoindex_module modules/mod_autoindex.so
 LoadModule env_module modules/mod_env.so
@@ -173,20 +199,34 @@ DirectoryIndex index.php index.html index.htm
 
 <Directory />
     AllowOverride none
+{% if version_ge(version, '2.4') %}
     Require all denied
+{% else %}
+    Order deny,allow
+    Deny from all
+{% endif %}
 </Directory>
 
 DocumentRoot "{{ paths.sites }}"
 <Directory "{{ paths.sites }}">
     Options Indexes FollowSymLinks
     AllowOverride {{ fields.allow_override }}
+{% if version_ge(version, '2.4') %}
     Require all granted
+{% else %}
+    Order allow,deny
+    Allow from all
+{% endif %}
 </Directory>
 
 LogFormat "%h %l %u %t \"%r\" %>s %b" common
 CustomLog "{{ paths.logs }}/access.log" common
 
+{% if version_ge(version, '2.4') %}
 IncludeOptional {{ paths.etc }}/sites-enabled/*.conf
+{% else %}
+Include {{ paths.etc }}/sites-enabled/*.conf
+{% endif %}
 '''
 
 [[config.fields]]

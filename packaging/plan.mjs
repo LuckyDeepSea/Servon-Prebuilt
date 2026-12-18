@@ -12,7 +12,7 @@
 import { appendFileSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { ROOT, compareVersionsDesc, parseArgs, resolveManifestDir, toJsRegex } from './common.mjs';
+import { ROOT, compareVersions, compareVersionsDesc, parseArgs, resolveManifestDir, toJsRegex } from './common.mjs';
 
 const args = parseArgs();
 
@@ -29,6 +29,8 @@ const positiveIntArg = (raw, fallback, name) => {
 };
 const lines = positiveIntArg(args.lines, 2, 'lines');
 const perLine = positiveIntArg(args['per-line'], 1, 'per-line');
+// 默认两条分支都规划（维护中 + EOL）；--exclude-eol 只保留维护中版本（workflow include_eol=false）。
+const excludeEol = Boolean(args['exclude-eol']);
 // 清单只读取一次，后续服务过滤、规划与矩阵生成共用同一份解析结果
 const manifests = new Map();
 for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.toml'))) {
@@ -306,6 +308,56 @@ const discoverVersions = async (spec) => {
   return [...merged.values()];
 };
 
+/** endoflife.date 生命周期数据缓存：product slug -> cycles */
+const ENDOFLIFE_API_BASE = 'https://endoflife.date/api/';
+const EOL_TRUE_DATE = '1970-01-01';
+const eolCache = new Map();
+const loadEolCycles = async (slug) => {
+  if (eolCache.has(slug)) return eolCache.get(slug);
+  let cycles = [];
+  try {
+    const data = JSON.parse(await fetchText(`${ENDOFLIFE_API_BASE}${slug}.json`));
+    if (Array.isArray(data)) {
+      cycles = data
+        .filter((item) => item && typeof item.cycle === 'string')
+        .map((item) => ({
+          cycle: item.cycle,
+          eol:
+            typeof item.eol === 'string'
+              ? item.eol
+              : item.eol === true
+                ? EOL_TRUE_DATE
+                : null,
+        }));
+    }
+  } catch (error) {
+    console.error(`  ⚠ 生命周期数据 ${slug} 不可用（${error.message}），本次 EOL 无法判定，全部按维护中处理`);
+  }
+  eolCache.set(slug, cycles);
+  return cycles;
+};
+
+const matchesCycle = (version, cycle) =>
+  version === cycle || version.startsWith(`${cycle}.`);
+
+/** 判定是否 EOL（与应用侧 select_versions 口径一致：全局最新始终视为维护中） */
+const isEolVersion = (version, newest, cycles, today) => {
+  if (version === newest) return false;
+  if (!cycles.length) return false;
+  const matched = cycles
+    .filter((item) => matchesCycle(version, item.cycle))
+    .sort((a, b) => b.cycle.length - a.cycle.length)[0];
+  if (!matched) {
+    // 未匹配到周期：比最新周期还新 → 新发行线尚未收录（维护中）；否则视为 EOL
+    // （与 Rust `discover::classify` 一致）
+    const newestCycle = cycles
+      .map((item) => item.cycle)
+      .sort((a, b) => compareVersions(b, a))[0];
+    return Boolean(newestCycle && compareVersions(version, newestCycle) <= 0);
+  }
+  return Boolean(matched.eol && matched.eol < today);
+};
+
 // ---------------------------------------------------------------- 规划
 
 // `--force-build nginx,php`（或 `all`）：忽略这些服务在已发布索引里的记录，强制重编。
@@ -344,6 +396,7 @@ const summary = [];
 
 let plannedServices = 0;
 let discoveredServices = 0;
+const today = new Date().toISOString().slice(0, 10);
 for (const manifest of manifests.values()) {
   const id = manifest.id;
   if (only && !only.includes(id)) continue;
@@ -365,26 +418,45 @@ for (const manifest of manifests.values()) {
     continue;
   }
   discoveredServices += 1;
-  summary.push(`${id}: ${entries.map((entry) => entry.version).join(', ')}`);
+  const cycles = manifest.latest.eol_api
+    ? await loadEolCycles(manifest.latest.eol_api)
+    : [];
+  const newest = entries[0]?.version ?? '';
+  const eolFlags = entries.map((entry) => isEolVersion(entry.version, newest, cycles, today));
+  const maintainedEntries = entries.filter((_, index) => !eolFlags[index]);
+  const eolEntries = excludeEol
+    ? []
+    : entries.filter((_, index) => eolFlags[index]);
+  const summaryPart = (label, list) =>
+    list.length ? `${label} ${list.map((entry) => entry.version).join(', ')}` : '';
+  summary.push(
+    `${id}: ${[summaryPart('维护', maintainedEntries), summaryPart('EOL', eolEntries)]
+      .filter(Boolean)
+      .join('；')}`,
+  );
 
-  for (const entry of entries) {
-    // 已有全部「需要构建的平台」产物的版本跳过
-    const buildable = Object.entries(manifest.platforms ?? {})
-      .filter(([, tpl]) => !tpl.skip_build)
-      .map(([key]) => key);
-    const already =
-      buildable.length > 0 &&
-      buildable.every((key) => built.has(`${id}@${entry.version}@${key}`));
-    if (already) continue;
-    matrix.push({ service: id, version: entry.version });
-    // 交给 build.mjs 的完整条目：模板变量与源码校验和（发现时抓到的）
-    planEntries.push({
-      service: id,
-      version: entry.version,
-      vars: entry.vars,
-      sha256: entry.sha256,
-    });
-  }
+  const buildable = Object.entries(manifest.platforms ?? {})
+    .filter(([, tpl]) => !tpl.skip_build)
+    .map(([key]) => key);
+  const addTrack = (list, track) => {
+    for (const entry of list) {
+      // 已有全部「需要构建的平台」产物的版本跳过
+      const already =
+        buildable.length > 0 &&
+        buildable.every((key) => built.has(`${id}@${entry.version}@${key}`));
+      if (already) continue;
+      matrix.push({ service: id, version: entry.version, track });
+      // 交给 build.mjs 的完整条目：模板变量与源码校验和（发现时抓到的）
+      planEntries.push({
+        service: id,
+        version: entry.version,
+        vars: entry.vars,
+        sha256: entry.sha256,
+      });
+    }
+  };
+  addTrack(maintainedEntries, 'maintained');
+  addTrack(eolEntries, 'eol');
 }
 
 // 所有待规划服务都发现失败时不能当「没有新版本」成功结束，否则上游/限流故障会被静默吞掉
@@ -404,18 +476,28 @@ const LINUX_X64_RUNNER = process.env.LINUX_X64_RUNNER || 'ubuntu-latest';
 // GitHub 没有 ubuntu-latest-arm：ARM 必须显式指定，默认可用 LINUX_ARM_RUNNER 覆盖
 const LINUX_ARM_RUNNER = process.env.LINUX_ARM_RUNNER || 'ubuntu-26.04-arm';
 
-const TARGETS = [
-  { os: MACOS_X64_RUNNER, target_os: 'darwin', arch: 'x64', key: 'macos-x86_64' },
-  { os: MACOS_ARM64_RUNNER, target_os: 'darwin', arch: 'arm64', key: 'macos-aarch64' },
-  { os: LINUX_X64_RUNNER, target_os: 'linux', arch: 'x64', key: 'linux-x86_64' },
-  { os: LINUX_ARM_RUNNER, target_os: 'linux', arch: 'arm64', key: 'linux-aarch64' },
+// EOL 分支使用较旧系统：更老的 glibc / GCC / Xcode 降低旧源码编译失败率
+const EOL_MACOS_ARM64_RUNNER = process.env.EOL_MACOS_ARM64_RUNNER || 'macos-15';
+const EOL_MACOS_X64_RUNNER = process.env.EOL_MACOS_X64_RUNNER || 'macos-15-intel';
+const EOL_LINUX_X64_RUNNER = process.env.EOL_LINUX_X64_RUNNER || 'ubuntu-22.04';
+const EOL_LINUX_ARM_RUNNER = process.env.EOL_LINUX_ARM_RUNNER || 'ubuntu-22.04-arm';
+
+const targetsFor = (macX64, macArm64, linuxX64, linuxArm) => [
+  { os: macX64, target_os: 'darwin', arch: 'x64', key: 'macos-x86_64' },
+  { os: macArm64, target_os: 'darwin', arch: 'arm64', key: 'macos-aarch64' },
+  { os: linuxX64, target_os: 'linux', arch: 'x64', key: 'linux-x86_64' },
+  { os: linuxArm, target_os: 'linux', arch: 'arm64', key: 'linux-aarch64' },
   { os: 'windows-latest', target_os: 'win32', arch: 'x64', key: 'windows-x86_64' },
 ];
+const TARGETS_BY_TRACK = {
+  maintained: targetsFor(MACOS_X64_RUNNER, MACOS_ARM64_RUNNER, LINUX_X64_RUNNER, LINUX_ARM_RUNNER),
+  eol: targetsFor(EOL_MACOS_X64_RUNNER, EOL_MACOS_ARM64_RUNNER, EOL_LINUX_X64_RUNNER, EOL_LINUX_ARM_RUNNER),
+};
 
 const jobs = [];
 for (const item of matrix) {
   const manifest = manifests.get(item.service);
-  for (const target of TARGETS) {
+  for (const target of TARGETS_BY_TRACK[item.track]) {
     const platform = manifest.platforms?.[target.key];
     // 清单没有该平台（如 apache/memcached/ruby 无 Windows）→ 不排任务
     if (!platform) continue;
@@ -429,6 +511,7 @@ for (const item of matrix) {
       arch: target.arch,
       service: item.service,
       version: item.version,
+      track: item.track,
     });
   }
 }
@@ -439,22 +522,28 @@ mkdirSync(dirname(planOut), { recursive: true });
 writeFileSync(planOut, `${JSON.stringify(planEntries, null, 2)}\n`);
 console.error(`规划文件：${planOut}`);
 
-// macOS 单独成矩阵：它们要先等「brew 预热 job」写好缓存，Linux / Windows 不必等
-const macosJobs = jobs.filter((job) => job.target_os === 'darwin');
-const otherJobs = jobs.filter((job) => job.target_os !== 'darwin');
-
-// macOS 按架构拆成两个矩阵：arm64 预热很快（bottle 现成），不必等 Intel（要源码编译）
-const macosArm = macosJobs.filter((job) => job.arch === 'arm64');
-const macosX64 = macosJobs.filter((job) => job.arch === 'x64');
-
-// 预热 job 要按「服务@版本」推导公式（清单的 brew_formula_rules 是按版本区间的）
-const targets = [...new Set(jobs.map((job) => `${job.service}@${job.version}`))].sort();
+// 维护中与 EOL 分成两条独立矩阵分支
+const groupJobs = (list) => {
+  const macos = list.filter((job) => job.target_os === 'darwin');
+  return {
+    macos_arm64: { include: macos.filter((job) => job.arch === 'arm64') },
+    macos_x64: { include: macos.filter((job) => job.arch === 'x64') },
+    other: { include: list.filter((job) => job.target_os !== 'darwin') },
+    targets: [...new Set(list.map((job) => `${job.service}@${job.version}`))].sort().join(','),
+  };
+};
+const maintained = groupJobs(jobs.filter((job) => job.track === 'maintained'));
+const eol = groupJobs(jobs.filter((job) => job.track === 'eol'));
 
 const result = {
-  macos_arm64: { include: macosArm },
-  macos_x64: { include: macosX64 },
-  other: { include: otherJobs },
-  targets: targets.join(','),
+  macos_arm64: maintained.macos_arm64,
+  macos_x64: maintained.macos_x64,
+  other: maintained.other,
+  targets: maintained.targets,
+  eol_macos_arm64: eol.macos_arm64,
+  eol_macos_x64: eol.macos_x64,
+  eol_other: eol.other,
+  targets_eol: eol.targets,
   empty: jobs.length === 0,
 };
 process.stdout.write(JSON.stringify(result));
@@ -465,7 +554,11 @@ if (process.env.GITHUB_OUTPUT) {
     `matrix_macos_arm64=${JSON.stringify(result.macos_arm64)}`,
     `matrix_macos_x64=${JSON.stringify(result.macos_x64)}`,
     `matrix_other=${JSON.stringify(result.other)}`,
+    `matrix_eol_macos_arm64=${JSON.stringify(result.eol_macos_arm64)}`,
+    `matrix_eol_macos_x64=${JSON.stringify(result.eol_macos_x64)}`,
+    `matrix_eol_other=${JSON.stringify(result.eol_other)}`,
     `targets=${result.targets}`,
+    `targets_eol=${result.targets_eol}`,
     `empty=${result.empty}`,
   ];
   appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join('\n')}\n`);

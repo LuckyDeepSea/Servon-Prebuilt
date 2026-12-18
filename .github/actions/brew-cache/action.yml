@@ -1,5 +1,11 @@
 name: 恢复 Homebrew 缓存
-description: 按架构恢复 / 写回 brew 缓存（预热 job 与构建 job 共用）
+description: 按架构与分支恢复 / 写回 brew 缓存（预热 job 与构建 job 共用）
+
+inputs:
+  variant:
+    description: 缓存分支（maintained / eol）；不同 runner 镜像不能共用同一份 brew 缓存
+    required: false
+    default: maintained
 
 runs:
   using: composite
@@ -23,9 +29,9 @@ runs:
       with:
         # /opt/homebrew 是 brew 独占目录，整目录缓存即可
         path: /opt/homebrew
-        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}-${{ github.run_id }}
         restore-keys: |
-          brew-${{ runner.os }}-${{ runner.arch }}-
+          brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}-
 
     - name: 恢复缓存（Intel）
       if: runner.arch == 'X64'
@@ -64,6 +70,6 @@ runs:
           /usr/local/Cellar
           /usr/local/opt
           /usr/local/etc
-        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}-${{ github.run_id }}
         restore-keys: |
-          brew-${{ runner.os }}-${{ runner.arch }}-
+          brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}-

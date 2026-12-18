@@ -36,6 +36,7 @@ import { parse as parseToml } from 'smol-toml';
 import {
   BREW_FORMULA,
   ROOT,
+  conditionalValue,
   isCoreSystemLib,
   isMacosSystemLib,
   parseArgs,
@@ -54,6 +55,9 @@ const os = args.os ?? process.platform; // darwin | linux | win32
 const arch = args.arch ?? process.arch; // arm64 | x64
 const outDir = resolve(args.out ?? join(ROOT, 'packaging/dist'));
 const dryRun = Boolean(args['dry-run']);
+const legacyOpenSsl = process.env.SERVON_LEGACY_OPENSSL;
+const legacyPcre = process.env.SERVON_LEGACY_PCRE;
+const eolMode = process.env.SERVON_EOL === '1';
 // base-url 必填：缺省值会让索引里全是死链。dry-run 不写索引，允许省略。
 const baseUrl =
   args['base-url'] ??
@@ -204,21 +208,17 @@ const sameOrBuildCopy = (known, candidate, target) =>
   sameContent(known, candidate) ||
   inSourceTree(candidate);
 
-const expand = (input, vars) => String(input).replace(/\{(\w+)\}/g, (_, key) => vars[key] ?? '');
+// 占位符名可含 `-`（如 `{libpq-fe_prefix}`），因此匹配任意非花括号字符
+const expand = (input, vars) =>
+  String(input).replace(/\{([^{}]+)\}/g, (_, key) => vars[key] ?? '');
 
 /**
- * 展开构建步骤参数：`?if:<var>:<arg>` 仅在变量存在且非空时保留（与 Rust 端一致）。
+ * 展开构建步骤参数：`?if:<cond>:<arg>` 仅在条件成立时保留（与 Rust 端一致）。
  */
 const expandArgs = (args, vars) =>
   args.flatMap((arg) => {
-    if (!arg.startsWith('?if:')) return [expand(arg, vars)];
-    const rest = arg.slice('?if:'.length);
-    const index = rest.indexOf(':');
-    if (index === -1) return [];
-    const name = rest.slice(0, index);
-    const value = rest.slice(index + 1);
-    const present = typeof vars[name] === 'string' && vars[name].length > 0;
-    return present ? [expand(value, vars)] : [];
+    const value = conditionalValue(arg, vars);
+    return value === null ? [] : [expand(value, vars)];
   });
 
 /**
@@ -268,10 +268,22 @@ const probeLibs = (requiresLibs, build, version) => {
   // macOS 的系统头文件在 Xcode SDK 里，不在 /usr/include
   const sdk = spawnSync('xcrun', ['--show-sdk-path'], { encoding: 'utf8' });
   const extraRoots = sdk.status === 0 && sdk.stdout.trim() ? [`${sdk.stdout.trim()}/usr/include`] : [];
-  for (const lib of requiresLibs) {
+  for (const requirement of requiresLibs) {
+    const lib = conditionalValue(requirement, { version });
+    if (lib === null) continue;
     // 去掉 `.h` 才能命中 BREW_FORMULA（映射键是库名，如 pcre2 / zip）；
     // 之前对 `pcre2.h` 这类无目录头的名字会查表失败、退化成 brew --prefix pcre2.h
     const name = lib.split('/')[0].replace(/\.h$/, '');
+    // EOL 分支可指定旧 OpenSSL（1.0.2 / 1.1.1），覆盖系统 OpenSSL 3 探测
+    if (name === 'openssl' && legacyOpenSsl) {
+      const header = join(legacyOpenSsl, 'include', lib);
+      if (existsSync(header)) {
+        vars.openssl_prefix = legacyOpenSsl;
+      } else {
+        missing.push(lib);
+      }
+      continue;
+    }
     // brew 前缀优先：系统 SDK 里常有同名但更旧的头文件（如 unicode/uversion.h），
     // 用 brew 的才符合「始终用最新依赖」
     // 注意：brew --prefix 对「未安装」的公式也会返回路径并成功，
@@ -289,7 +301,7 @@ const probeLibs = (requiresLibs, build, version) => {
     const roots = [...brewRoots, ...LIB_ROOTS, ...extraRoots];
     const hit = roots.find((root) => existsSync(join(root, lib)));
     if (hit) {
-      vars[`${name}_prefix`] = hit.replace(/\/include$/, '');
+      vars[`${name}_prefix`] = hit.replace(/\/include(?:\/.*)?$/, '');
       // OpenSSL >= 3.2 才有 QUIC API（nginx 的 --with-http_v3_module 依赖它）；
       // 低版本（如 Ubuntu 22.04 / 24.04 的 3.0.x）不给这个变量，清单据此跳过该参数
       if (name === 'openssl' && opensslAtLeast(join(hit, lib), 3, 2)) {
@@ -604,10 +616,41 @@ if (missingLibs.length > 0) {
 for (const [key, value] of Object.entries(libVars)) {
   console.log(`    库前缀 ${key}=${value}`);
 }
-const buildVars = { ...vars, ...libVars, src, prefix, jobs: String(safeJobs) };
+const legacyVars = {};
+if (legacyOpenSsl) {
+  legacyVars.legacy_openssl = legacyOpenSsl;
+  console.log(`    旧版 OpenSSL 前缀：${legacyVars.legacy_openssl}`);
+}
+if (legacyPcre) {
+  legacyVars.legacy_pcre = legacyPcre;
+  console.log(`    旧版 PCRE1 前缀：${legacyVars.legacy_pcre}`);
+}
+const buildVars = { ...vars, ...libVars, ...legacyVars, src, prefix, jobs: String(safeJobs) };
 if (!dryRun) {
   rmSync(prefix, { recursive: true, force: true });
   mkdirSync(prefix, { recursive: true });
+}
+
+// EOL 准备：旧 Apache/APR 的 config.guess/sub 不认新架构（aarch64/arm64），统一替换为系统版本
+if (!dryRun && eolMode) {
+  const guessSrc = process.env.SERVON_CONFIG_GUESS;
+  const subSrc = process.env.SERVON_CONFIG_SUB;
+  if (guessSrc && existsSync(guessSrc)) {
+    let replaced = 0;
+    for (const file of walk(src)) {
+      const name = basename(file);
+      if (name === 'config.guess') {
+        cpSync(guessSrc, file);
+        chmodSync(file, 0o755);
+        replaced += 1;
+      } else if (name === 'config.sub' && subSrc && existsSync(subSrc)) {
+        cpSync(subSrc, file);
+        chmodSync(file, 0o755);
+        replaced += 1;
+      }
+    }
+    if (replaced > 0) console.log(`    已替换旧 config.guess/sub：${replaced} 个文件`);
+  }
 }
 
 for (const step of manifest.build.steps) {

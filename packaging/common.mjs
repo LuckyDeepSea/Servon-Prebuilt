@@ -16,6 +16,7 @@ export const BREW_FORMULA = {
   'libxml2-config': ['libxml2'],
   unicode: ['icu4c'],
   png: ['libpng'],
+  gd: ['gd'],
   'libpq-fe': ['libpq'],
   zip: ['libzip'],
   event2: ['libevent'],
@@ -175,6 +176,45 @@ export const compareVersions = (a, b) => {
 
 /** 版本降序比较（供 `sort` 用，最新的在前）。 */
 export const compareVersionsDesc = (a, b) => compareVersions(b, a);
+
+/**
+ * 条件表达式：`var`（变量存在且非空）、`!var`（变量不存在或为空）、
+ * `ver>=1.25.0`（版本比较），支持 `&&` 组合。
+ * 例如 `?if:openssl_quic&&ver>=1.25.0:--with-http_v3_module`。
+ */
+export const conditionHolds = (expr, vars) =>
+  expr.split('&&').every((rawTerm) => {
+    const term = rawTerm.trim();
+    const match = term.match(/^ver(>=|<=|==|!=|>|<)(.+)$/);
+    if (match) {
+      const cmp = compareVersions(String(vars.version ?? ''), match[2].trim());
+      switch (match[1]) {
+        case '>=': return cmp >= 0;
+        case '<=': return cmp <= 0;
+        case '>': return cmp > 0;
+        case '<': return cmp < 0;
+        case '==': return cmp === 0;
+        case '!=': return cmp !== 0;
+        default: return false;
+      }
+    }
+    const negated = term.startsWith('!');
+    const key = (negated ? term.slice(1) : term).trim();
+    const present = typeof vars[key] === 'string' && vars[key].length > 0;
+    return negated ? !present : present;
+  });
+
+/** 解析 `?if:<cond>:<value>`；条件不成立返回 null，非条件项原样返回。 */
+export const conditionalValue = (spec, vars) => {
+  const text = String(spec);
+  if (!text.startsWith('?if:')) return text;
+  const rest = text.slice('?if:'.length);
+  const index = rest.indexOf(':');
+  if (index === -1) return null;
+  const expr = rest.slice(0, index);
+  const value = rest.slice(index + 1);
+  return conditionHolds(expr, vars) ? value : null;
+};
 
 /** macOS 系统库前缀：不需要随包分发，也不应出现在残留 rpath 里。 */
 export const MACOS_SYSTEM_LIB_PREFIXES = ['/usr/lib/', '/System/', '/Library/Apple/'];

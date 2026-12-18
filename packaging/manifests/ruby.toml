@@ -78,6 +78,8 @@ args = [
   "--enable-shared",
   "?if:openssl_prefix:--with-openssl-dir={openssl_prefix}",
 ]
+# 旧 Ruby/OpenSSL 在新编译器（clang / GCC）下的告警与非 C23 声明兼容
+env = { CFLAGS = "-O2 -g -std=gnu17 -Wno-builtin-macro-redefined -U__has_c_attribute -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-error=deprecated-declarations -Wno-error=format-truncation" }
 cwd = "{src}"
 timeout_secs = 900
 

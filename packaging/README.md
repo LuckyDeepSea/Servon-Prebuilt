@@ -76,9 +76,26 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
 | `json`（JSON 接口 + 正则） | go / java / php（php.net releases） |
 | `github`（Releases，兜底 tags） | caddy / etcd / meilisearch / memcached / python |
 
+`plan.mjs` 默认按清单 `[latest].eol_api`（endoflife.date）把选中的版本拆成两条分支
+（全局最新始终视为维护中；`include_eol=false` / `--exclude-eol` 可只保留维护中版本）：
+- **维护中版本**：使用当前 runner 与矩阵；
+- **EOL 版本**：使用独立矩阵与旧 runner（macOS x64/arm64 + Linux x64/arm64，四平台），
+  并通过 `.github/actions/eol-deps` 缓存旧依赖（OpenSSL 1.0.2u / 1.1.1w、PCRE1），
+  同时注入系统 `config.guess` / `config.sub` 兼容新工具链；macOS arm64 的 OpenSSL 1.0.2u 通过脚本补充
+  `darwin64-arm64-cc`（`no-asm` 通用 C）target 构建；旧版 nginx（< 1.25）使用 1.1.1
+  避免与系统 OpenSSL 3 的旧 API 不兼容（Linux 22.04/24.04 的 nginx EOL 1.25–1.29 因系统 OpenSSL 3.0 缺少
+  QUIC API，不会启用 HTTP/3 模块）；
+  旧源码还可能触发 GCC 新告警/旧归档（用 `-std=gnu17` 与针对性 `-Wno-error` 降级），清单与缓存会按实际日志继续补齐兼容。
+
 已实测（`node plan.mjs --lines 1 --per-line 1`）：7 个需要源码构建的服务
 （apache / nginx / php / postgresql / redis / ruby / memcached）均能自动发现版本；
 具体版本号随上游持续更新，不在文档中写死。
+
+**旧版本兼容条件与设置门控**：源码构建清单用 `?if:ver>=...` / `?if:ver<...` 裁剪旧版 configure 参数
+（Apache 2.4 专属模块与 MPM、PHP 7.4 前后的 zip/gd 选项、Nginx HTTP/2/HTTP/3 与 threads、PostgreSQL 15 的 `--without-icu` 等），
+应用侧与预构建侧共享同一份清单与版本变量。实例配置表单的字段/选项可按 `min_version` / `max_version` 过滤，
+模板用 `version_ge(version, 'x.y')` 裁剪旧版指令；站点 HTTP/2 / HTTP/3 / PHP 能力按绑定的 Web 服务器版本与
+已安装二进制编译选项（Nginx `-V`）判定，旧版不支持的设置会隐藏并由后端拒绝保存。
 
 规划时会跳过**已产出全平台包**的版本（读 `dist/index.json`），避免重复构建。
 
@@ -89,10 +106,10 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
 | 清单字段 | 作用 | 流水线实现 |
 | --- | --- | --- |
 | `build.requires` | 构建工具预检（缺失即失败） | `which` 检查；可用 `overrides.json` 的 `skip_requires` 放宽 |
-| `build.requires_libs` | 头文件探测，注入 `<库名>_prefix` | 含多架构 / 版本化 include 目录与 brew 公式映射 |
+| `build.requires_libs` | 头文件探测，注入 `<库名>_prefix`；支持 `?if:<cond>:<header>` 版本条件（如 PHP 7.4 的 `gd.h`）；PHP 7.4 使用 external libgd 避开旧 `AC_RUN_IFELSE` 探测 | 含多架构 / 版本化 include 目录与 brew 公式映射 |
 | `build.probe_prefixes` | 只认 Homebrew 公式的前缀（如 macOS 的 libiconv） | 校验头文件存在后才注入 |
 | `build.brew_formula_rules` | 按版本区间选 brew 公式（`库名 -> 规则列表`，自上而下第一条命中） | 用于「新版才支持新依赖」，如 OpenSSL 4 只兼容 PHP 8.4+；不写则按库名问 brew |
-| `?if:<var>:<arg>` | 条件参数 | 展开前校验，下载地址变量缺失即失败 |
+| `?if:<cond>:<arg>` | 条件参数：`var` / `!var` / `ver>=1.25.0` 等版本比较，支持 `&&` 组合 | 展开前校验，下载地址变量缺失即失败 |
 | `?if:jobs:-j{jobs}` | 并行度 | `min(核数, 内存GiB/2)`，上限 8 |
 | `sha256 = "{version_sha}"` | 版本级校验和 | 由 plan 传入的 `sha256` 注入 |
 
@@ -169,9 +186,9 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 
 - `remove`：从构建参数里移除；`add`：给第一条步骤追加（`brew:<公式>` 自动解析成 `brew --prefix`）；
 
-> nginx 的 `--with-http_v3_module` 不再靠这里覆盖：清单已改成 `?if:openssl_quic:--with-http_v3_module`，
-> 由探测注入 `openssl_quic`（系统 OpenSSL ≥ 3.2 才有 QUIC API）。老 runner（22.04 / 24.04 的 3.0.x）
-> 自动跳过该参数，`ubuntu-latest`(26.04, 3.5.x) 保留 HTTP/3——应用侧源码编译同理。
+> nginx 的 `--with-http_v3_module` 不再靠这里覆盖：清单已改成 `?if:openssl_quic&&ver>=1.25.0:--with-http_v3_module`，
+> 由探测注入 `openssl_quic`（系统 OpenSSL ≥ 3.2 才有 QUIC API），并按 nginx 版本跳过 1.25 之前没有的 HTTP/3。
+> 老 runner（22.04 / 24.04 的 3.0.x）自动跳过该参数，`ubuntu-latest`(26.04, 3.5.x) 保留 HTTP/3——应用侧源码编译同理。
 
 > **流水线不使用 `region = "cn"` 的源**——GitHub runner 在境外，国内镜像既慢又可能连不上；
 > 应用侧仍然保留这些源，供国内用户使用。
@@ -198,11 +215,14 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 | `services` | string | 构建范围（逗号分隔；留空 = 全部）。已发布的版本默认跳过 |
 | `lines` | string | 每个服务构建最近几个发行线（3 段及以上按 `major.minor`，2 段及以下按 `major`，与 Servon 端 `line_of` 一致；默认 2） |
 | `per_line` | string | 每条发行线构建最新几个版本（默认 1） |
+| `include_eol` | boolean | 是否规划 EOL 历史发行线（默认 `true`）：规划结果拆成「维护中」与「EOL」两条独立矩阵/构建分支；`false` 时只构建维护中版本（CLI `--exclude-eol`） |
 | `force` | boolean | 忽略已发布索引、把本轮选中的服务全部重编（见「强制重建」） |
-| `macos_x64_runner` / `macos_arm64_runner` | choice | runner 标签 |
-| `linux_x64_runner` / `linux_arm_runner` | choice | runner 标签 |
+| `macos_x64_runner` / `macos_arm64_runner` | choice | 维护中分支 runner 标签 |
+| `linux_x64_runner` / `linux_arm_runner` | choice | 维护中分支 runner 标签 |
+| `eol_macos_x64_runner` / `eol_macos_arm64_runner` | choice | EOL 分支旧系统 runner（默认 `macos-15-intel` / `macos-15`） |
+| `eol_linux_x64_runner` / `eol_linux_arm_runner` | choice | EOL 分支旧系统 runner（默认 `ubuntu-22.04` / `ubuntu-22.04-arm`） |
 
-**runner 标签会先过白名单**：`plan` job 的第一步把四个 runner 输入逐一对白名单校验，
+**runner 标签会先过白名单**：`plan` job 的第一步把所有 runner 输入逐一对白名单校验，
 非法值直接 `::error::` 并让 job 失败（空值回落默认）。原因是 `choice` 只在 UI 里限死选项，
 **经 API 触发 `workflow_dispatch` 时 inputs 不做枚举校验**，而 `runs-on` 会直接吃这个值——
 不校验就可能把 job 派到任意标签（含 `self-hosted`）。校验通过的值写入 job outputs，
@@ -216,6 +236,10 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 | `macos_x64_runner` | `macos-26-intel` / `macos-15-intel` | `macos-26-intel` |
 | `linux_x64_runner` | `ubuntu-latest` / `ubuntu-26.04` / `ubuntu-24.04` / `ubuntu-22.04` | `ubuntu-latest` |
 | `linux_arm_runner` | `ubuntu-26.04-arm` / `ubuntu-24.04-arm` / `ubuntu-22.04-arm` | `ubuntu-26.04-arm` |
+| `eol_macos_arm64_runner` | `macos-15` / `macos-26` | `macos-15` |
+| `eol_macos_x64_runner` | `macos-15-intel` / `macos-26-intel` | `macos-15-intel` |
+| `eol_linux_x64_runner` | `ubuntu-22.04` / `ubuntu-24.04` / `ubuntu-26.04` | `ubuntu-22.04` |
+| `eol_linux_arm_runner` | `ubuntu-22.04-arm` / `ubuntu-24.04-arm` / `ubuntu-26.04-arm` | `ubuntu-22.04-arm` |
 
 ## 流水线做了什么
 
@@ -290,8 +314,8 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
   Windows 平台都是官方预编译（`skip_build`）或清单未声明，**不会排构建 job**。
 - **串行保护**：`concurrency: { group: prebuilt, cancel-in-progress: false }`——并发 run 会重复构建并互相覆盖索引。
 - **依赖推导**：`deps.mjs` 按清单的 `requires_libs` / `requires` / `probe_prefixes` 推出每个服务需要的 brew 公式
-  （redis 1 个、php 10 个），不再全量装 21 个。
-- **Homebrew 缓存**：key 带 `github.run_id`，预热 job 的升级结果能写回并被后续 job / 下一轮继承；
+  （redis 1 个；PHP 按版本 10–11 个，7.4 额外需要 `gd`），不再全量装 21 个。
+- **Homebrew 缓存**：key 带 `variant`（`maintained` / `eol`，隔离不同 runner 镜像）与 `github.run_id`，预热 job 的升级结果能写回并被后续 job / 下一轮继承；
   `restore-keys` 前缀匹配拿最新那份，7 天未访问自动清理，仓库上限 10GB。
   Intel 上 `brew --prefix` 是 `/usr/local`，但那里**混着 runner 自带工具**，所以只缓存 brew 独占的
   `Cellar` / `opt` / `etc`：`etc` 必须留（`ca-certificates` 的证书包、`openssl` 的配置由
@@ -305,7 +329,7 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 ## 已验证
 
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
-- ✅ CI 已产出包：apache / memcached / nginx / php / postgresql / redis / ruby（Linux x64 + arm64、macOS x64 + arm64）；
+- ⚠️ CI run `50164130109`（69babc3）维护中版本产出成功，EOL 版本出现失败：已针对日志补齐旧 C 标准/告警抑制、PHP 5.6 zlib/png/curl、PHP 7.4 external libgd 与 libpq、macOS arm64 OpenSSL 1.0.2 构建、以及 nginx/php/ruby/apache/memcached 的版本条件；待提交后的新一轮 EOL 分支实跑复验；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
 
 ## 注意

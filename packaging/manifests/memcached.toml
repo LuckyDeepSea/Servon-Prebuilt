@@ -20,6 +20,14 @@ name = "Memcached 官方下载"
 base = "https://memcached.org/files"
 region = "global"
 
+# 旧版本（1.2/1.3）已从 /files 根目录移走，归档路径 /files/old 仍可用；
+# 本轮按源顺序尝试：新版本命中 global，旧版本 404 后回退 archive。
+[[sources]]
+id = "archive"
+name = "Memcached 旧版归档"
+base = "https://memcached.org/files/old"
+region = "global"
+
 [platforms."macos-aarch64"]
 url = "{source}/memcached-{version}.tar.gz"
 strip_components = 1
@@ -57,6 +65,7 @@ label = "配置"
 program = "./configure"
 # brew 的 libevent 是 keg-only，configure 不会自动找到，必须显式给前缀
 args = ["--prefix={prefix}", "?if:event2_prefix:--with-libevent={event2_prefix}"]
+env = { CFLAGS = "-O2 -g -std=gnu17 -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=deprecated-declarations -Wno-error=format-truncation -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable" }
 cwd = "{src}"
 timeout_secs = 600
 

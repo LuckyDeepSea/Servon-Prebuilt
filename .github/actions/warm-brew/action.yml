@@ -5,6 +5,10 @@ inputs:
   targets:
     description: "服务@版本 列表（逗号分隔）"
     required: true
+  variant:
+    description: brew 缓存分支（maintained / eol）
+    required: false
+    default: maintained
 
 runs:
   using: composite
@@ -16,6 +20,8 @@ runs:
 
     - name: 恢复 Homebrew 缓存
       uses: ./.github/actions/brew-cache
+      with:
+        variant: ${{ inputs.variant }}
 
     - name: 计算本轮需要的公式
       id: deps
