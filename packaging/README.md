@@ -89,7 +89,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   旧源码还可能触发 GCC 新告警/旧归档（用 `-std=gnu17` 与针对性 `-Wno-error` 降级），清单与缓存会按实际日志继续补齐兼容。
   构建器按平台/版本注入 `platform_cflags`（macOS 旧 Ruby（<=3.2）的 Clang 兼容参数、macOS Memcached 的 `-DHAVE_HTONLL`、Apache 2.0 的 `-DSTACK=_STACK`）与
   `platform_ldflags`（EOL 旧 OpenSSL 的 `-L<prefix>/lib` 放在 LDFLAGS 最前，避免 apr-util 自带的 OpenSSL 路径抢先匹配；Linux 另带 `-lcrypt` 供旧 Apache htpasswd/support 工具链接）；
-  EOL Apache 构建时包装 `apu-1-config` 过滤其输出中带 `openssl` 的库路径；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
+  EOL Apache 构建时包装 `apu-1-config` 过滤其输出中带 `openssl` 的库路径；两个构建器都注入平台变量 `macos`（macOS 为 `1`，其余为空），Apache 清单在 macOS 传 `--with-z=/usr`、Linux 传 `--with-z={zlib_prefix}`——Apache 的 `--with-z=<prefix>` 会把 `<prefix>/lib` 写进 LDFLAGS，Xcode SDK 自带的旧 `libapr-1.0.tbd` / `libaprutil-1.0.tbd` 会抢在 Homebrew APR/APU 前被链接（缺新版导出符号）；传 `/usr` 时 Apache 跳过添加 `-I/-L`，由 clang sysroot 找 zlib。Apache 2.3.x 在 configure 后修正 PCRE 兼容（PCRE 8.34+ 已移除 `pcre_info`，改用 `pcre_fullinfo(PCRE_INFO_CAPTURECOUNT)`，同 2.2/2.4）并把 `$(PCRE_LIBS)` 追加到 `PROGRAM_LDADD` 末尾（2.3 原本只在 `HTTPD_LDFLAGS` 即 `libmain.la` 之前，静态 libpcre.a 会先于 `util_pcre.o` 被扫描而无法解析符号）；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
   `PKG_CONFIG_PATH`，避免 Ruby `ext/openssl` 等通过 `pkg-config` 误选系统/Homebrew 的 OpenSSL 3；旧 Memcached（>=1.3）configure 加 `--disable-coverage` 避开 macOS 缺失 `-lgcov`，
   CFLAGS 增加 `-D_GNU_SOURCE -fcommon -fno-strict-aliasing`；EOL 分支还会生成由 `pkg-config`
   驱动的 `icu-config` 兼容脚本（`$RUNNER_TEMP/eol-bin` 加入 PATH），供 PHP 5.6–7.3 的 intl configure 使用。
@@ -98,8 +98,11 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   PHP <8.1 在 configure 后按 ICU 版本处理旧 intl：ICU >=70 同步 PHP <7.4 的 `BreakIterator::operator==` 返回类型（`UBool` → `bool`），
   ICU >=74 向 Makefile `CXXFLAGS_CLEAN` 追加 `-std=gnu++17`（PHP 7.4 的 intl 配置强制 `-std=c++11`，5.6 默认标准过旧）；
   PHP <8.0 统一改用 external libgd（`--with-gd={gd_prefix}` / `--with-external-gd`，避开旧 `PHP_TEST_BUILD` 的
-  `AC_RUN_IFELSE` 在 macOS arm64 上失败），PHP 7.4 在 configure 后补 libxml2 2.12+ 的 const 回调/错误结构、
-  头文件与 `ATTRIBUTE_UNUSED` 兼容，PHP 5 为 zlib 模块入口改用 Zend `ZEND_GINIT` 转换宏（Clang 16+ 默认报错）；
+  `AC_RUN_IFELSE` 在 macOS arm64 上失败），PHP 5 与 7.4 在 configure 后共用 libxml2 2.12+ 的 const 回调/错误结构、
+  头文件与 `ATTRIBUTE_UNUSED` 兼容；PHP 5 为 zlib 模块入口改用 Zend `ZEND_GINIT` 转换宏（Clang 16+ 默认报错），
+  aarch64 GCC 下把 `Zend/zend_multiply.h` 的 `"X"` 内联汇编约束改为 `"=&r"`/`"r"`（避免把向量寄存器传给 `mul`/`smulh`，同 PHP 7.x），
+  且 external libgd 的 XPM 只保留 bundled GD 的 `X11/xpm.h` 与 `XpmLibraryVersion()` 查询（同 PHP 7.4，external libgd 不保证链接 libXpm）；
+  macOS 上 PHP <8.2 的旧 bundled PCRE/PCRE2 sljit 补 `<libkern/OSCacheControl.h>` 声明 `sys_icache_invalidate`（Clang 16+ 拒绝隐式声明）；
   占位符展开（`common.mjs::expandVars`）只替换已知变量并原样保留未知 `{...}`/shell `${...}`/C 花括号，与 Servon 端
   `expand_with` 一致；`config.log` 摘要仅对本次 configure 更新且处于最后一个失败检查块内提取
   `Undefined symbols` / `AC_TRY_RUN` 失败（`program exited with status`）附近的运行时错误原文；
@@ -358,6 +361,7 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 - ⚠️ CI run `50220650165`（26fa39f）维护中 PHP 全部因缺少 `version_sha` 失败、维护中/EOL Ruby 全部在 `CFLAGS` 校验失败；EOL Linux 还存在 Apache crypt/STACK、Memcached `-D_GNU_SOURCE`/`-fcommon`/严格别名、PHP 5.6 `icu-config`、旧 OpenSSL 库未被 `ldd` 收集等问题；macOS 后完成的任务另有 Apache 头文件探测（`apr-1.0` vs `apr-1`）、Memcached 1.3.3 `-lgcov`、1.5.22 `htonll` 内建宏冲突、Ruby 2.5.9 `ext/openssl` 经 `pkg-config` 误用 OpenSSL 3、PHP 7.4 外部 GD 编译失败（与 Linux 同因）：已按本文上述方案修复（plan 补齐 `checksum_url`、平台兼容参数按服务+平台+版本注入、EOL `icu-config` 兼容脚本、legacy OpenSSL `pkgconfig` 前置、头文件目录别名、Memcached `--disable-coverage` 与 `-DHAVE_HTONLL`、GD_FLIP 宏、legacy ldd 收集、诊断摘要），待推送后新一轮 CI 实跑复验；
 - ⚠️ CI run `50230127471`（4d97e49）已确认：Apache 2.3.8 Linux support 工具需 `-lcrypt`；PHP 5.6/7.4 在 ICU 70 下需 `-DU_DEFINE_FALSE_AND_TRUE=1`，PHP <7.4 还需同步 `BreakIterator::operator==` 返回类型；Ruby 2.4/2.5 上游无 `bin/bundle`，清单不再把它当必选角色；
 - ⚠️ CI run `50241006918`（`28c61a0`）复核全部 216 job（196 success / 19 failure / 1 cancelled）：PHP 5.6 ICU 70 缺全局命名空间（PHP <7.4 注入 `U_USING_ICU_NAMESPACE=1`；ICU >=70 才同步 `BreakIterator::operator==`、ICU >=74 才补 C++17 标准；同时修复 `expandVars` 误吞步骤脚本 `${...}` 的问题，未知 `{...}` 现与 Rust `expand_with` 一样原样保留）；PHP 7.4 macOS libxml2 2.15 的 const 回调/错误结构/头文件/`ATTRIBUTE_UNUSED` 兼容步骤；PHP 5.6 macOS zlib 模块入口改用 `ZEND_GINIT` 宏；PHP 5.6 macOS arm64 `GD build test failed`（bundled libgd 的 `AC_RUN_IFELSE`）改为 PHP <8.0 统一 external libgd（`--with-gd={gd_prefix}` / `--with-external-gd`，`gd.h` 进入 `requires_libs`）；Apache Linux make `EXTRA_LIBS` 覆盖丢失 pcre/zlib/math（改为 `LDFLAGS` 注入 `-lcrypt`）；Apache macOS 误链 apr-util 自带 OpenSSL 4（`platform_ldflags` 置前 legacy `-L`，并包装 `apu-1-config` 过滤 openssl 路径）；`config.log` 摘要仅归因本次 configure 最后失败检查块并补充 `AC_TRY_RUN` 运行时原文。预热 x64（`npm ci` 访问 `registry.npmjs.org` DNS ENOTFOUND）与维护中 macOS x64 PHP 8.2/8.3（Homebrew 源码依赖 `ftp.gnu.org` 超时）以及 PHP 8.6.1 x64（被取消）为外部网络/取消，无清单改动；待推送后新一轮 CI 复验；
+- ⚠️ CI run `50336962616`（`00bb1e3`）部分失败已定位：Apache 2.3.8 Linux 同时受静态 libpcre.a 链接顺序与 PCRE 8.34+ 已移除 `pcre_info` 影响（改为 `pcre_fullinfo` 并把 `PCRE_LIBS` 追加到 `PROGRAM_LDADD` 末尾）；Apache 2.2.34 macOS 因 `--with-z=<SDK>/usr` 把 Xcode SDK 库目录注入 LDFLAGS，SDK 旧 `libapr-1.0.tbd`/`libaprutil-1.0.tbd` 抢先于 Homebrew APR（Apache 清单改用平台变量 `?if:macos` 传 `--with-z=/usr`，构建器注入 `macos`，两个仓库同步）；PHP 5.6 x64 的 external libgd 缺 `-lXpm` 导致 `XpmLibraryVersion` 未定义（XPM 查询限定 bundled GD）；PHP 5.6 Linux arm64 的 `zend_multiply.h` `"X"` 约束被分配到向量寄存器（改为 `"=&r"`/`"r"`）；PHP 5.6 macOS arm64 的 sljit 未声明 `sys_icache_invalidate`（补 `<libkern/OSCacheControl.h>`）；PHP 5.6 的 libxml2 2.12+ 适配与 7.4 共用。本地已验证清单补丁脚本、Apache 2.2.34/2.3.8 源码构建与链接；仍需推送后新一轮 CI 复验其余排队任务；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
 
 ## 注意

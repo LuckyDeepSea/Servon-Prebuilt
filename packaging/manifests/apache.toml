@@ -93,7 +93,10 @@ args = [
   "--enable-proxy",
   "?if:ver>=2.4.10:--enable-proxy-fcgi",
   "--enable-deflate",
-  "?if:zlib_prefix:--with-z={zlib_prefix}",
+  # Apache 各版本对 --with-z=/usr 都不追加 -I/-L，依赖默认 sysroot；macOS 不传 SDK 路径，
+  # 避免把 Xcode SDK 库目录写进 LDFLAGS 后旧 libapr-1.0.tbd / libaprutil-1.0.tbd 抢在 Homebrew APR 前被链接
+  "?if:zlib_prefix&&!macos:--with-z={zlib_prefix}",
+  "?if:macos&&zlib_prefix:--with-z=/usr",
   "--enable-headers",
   "--enable-expires",
   "?if:ver>=2.2:--enable-filter",
@@ -103,6 +106,29 @@ cwd = "{src}"
 # platform_ldflags：EOL 旧 OpenSSL 的 -L 必须排在 apr-util 自带的 OpenSSL 库路径之前，Linux 另含 -lcrypt
 env = { CFLAGS = "-O2 -g -std=gnu17 {platform_cflags} -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types", LDFLAGS = "{platform_ldflags}" }
 timeout_secs = 900
+
+[[build.steps]]
+label = "修正 PCRE 兼容与静态库链接顺序（Apache 2.3）"
+# - PCRE 8.34+ 移除了 pcre_info()，改用 pcre_fullinfo(PCRE_INFO_CAPTURECOUNT)（同 Apache 2.2/2.4）
+# - 2.3 把 PCRE_LIBS 放在 HTTPD_LDFLAGS（libmain.la 之前）：静态 libpcre.a 在 GNU ld / macOS ld
+#   下先于 util_pcre.o 被扫描而无法解析符号；在链接参数末尾补一份（2.2 已放进 EXTRA_LIBS）。
+program = "sh"
+args = ["-c", '''
+case "{version}" in
+  2.3.*) ;;
+  *) exit 0 ;;
+esac
+sed -i.bak '/AP_DECLARE(int) ap_regcomp/,/^}/ {
+  s/^int options = 0;$/int options = 0; int nsub;/
+  s|preg->re_nsub = pcre_info((const pcre \*)preg->re_pcre, NULL, NULL);|pcre_fullinfo((const pcre *)preg->re_pcre, NULL, PCRE_INFO_CAPTURECOUNT, \&nsub); preg->re_nsub = (apr_size_t)nsub;|
+}' server/util_pcre.c
+grep -Fq 'PCRE_INFO_CAPTURECOUNT' server/util_pcre.c
+sed -i.bak 's|PROGRAM_LDADD        = buildmark.o $(HTTPD_LDFLAGS) $(PROGRAM_DEPENDENCIES) $(EXTRA_LIBS) $(AP_LIBS) $(LIBS)|PROGRAM_LDADD        = buildmark.o $(HTTPD_LDFLAGS) $(PROGRAM_DEPENDENCIES) $(EXTRA_LIBS) $(AP_LIBS) $(PCRE_LIBS) $(LIBS)|' Makefile.in Makefile
+grep -Fq '$(AP_LIBS) $(PCRE_LIBS) $(LIBS)' Makefile.in
+grep -Fq '$(AP_LIBS) $(PCRE_LIBS) $(LIBS)' Makefile
+''']
+cwd = "{src}"
+timeout_secs = 120
 
 [[build.steps]]
 label = "编译"

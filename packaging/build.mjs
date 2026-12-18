@@ -708,6 +708,8 @@ const buildVars = {
   jobs: String(safeJobs),
   platform_cflags: platformCflags,
   platform_ldflags: platformLdflags,
+  // 清单用 `?if:macos` / `?if:!macos` 区分平台（如 Apache 的 --with-z 参数）
+  ...(osFamily === 'darwin' ? { macos: '1' } : {}),
 };
 // Homebrew 的 apr-util 常链接 OpenSSL 3/4，apu-config 会把其 -L 路径带进 LDFLAGS，
 // 使 EOL Apache 误链新库（缺 SSLeay_version/ENGINE_* 等旧符号）；EOL 构建时包一层

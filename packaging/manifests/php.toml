@@ -142,6 +142,39 @@ cwd = "{src}"
 timeout_secs = 900
 
 [[build.steps]]
+label = "适配 macOS ARM64 sljit 缓存刷新声明（PHP < 8.2）"
+# 旧 bundled PCRE/PCRE2 的 sljit 在 __APPLE__ 分支调用 sys_icache_invalidate 却未声明；
+# Clang 16+ 将隐式函数声明视为错误。新 sljit 已包含 <libkern/OSCacheControl.h>，这里只补旧源码。
+program = "sh"
+args = ["-c", '''
+case "$(uname -s)" in
+  Darwin) ;;
+  *) exit 0 ;;
+esac
+python3 - <<'PY'
+from pathlib import Path
+
+candidates = [
+    Path("ext/pcre/pcre2lib/sljit/sljitConfigInternal.h"),
+    Path("ext/pcre/pcrelib/sljit/sljitConfigInternal.h"),
+]
+file = next((path for path in candidates if path.is_file()), None)
+if file is None:
+    raise SystemExit("未找到 bundled sljit 头文件")
+text = file.read_text()
+if "#include <libkern/OSCacheControl.h>" not in text:
+    apple = text.find("#elif defined __APPLE__")
+    flush = text.find("#define SLJIT_CACHE_FLUSH", apple)
+    if apple < 0 or flush < 0:
+        raise SystemExit("补丁上下文未匹配：" + str(file))
+    text = text[:flush] + "#include <libkern/OSCacheControl.h>\n\n" + text[flush:]
+    file.write_text(text)
+PY
+''']
+cwd = "{src}"
+timeout_secs = 120
+
+[[build.steps]]
 label = "适配 ICU 70+/74+（PHP < 8.1）"
 # ICU 70 将 BreakIterator::operator== 返回类型由 UBool 改为 bool（PHP <7.4 需同步）；
 # ICU 74+ 头文件使用 std::enable_if_t 等 C++14/17 特性（PHP 7.4 强制 C++11、5.6 默认标准过旧）
@@ -169,12 +202,13 @@ cwd = "{src}"
 timeout_secs = 120
 
 [[build.steps]]
-label = "适配 libxml2 2.12+（PHP 7.4）"
-# libxml2 2.12 起错误回调与 xmlGetLastError 改为 const xmlError，2.15 头文件不再定义 ATTRIBUTE_UNUSED
+label = "适配 libxml2 2.12+（PHP 5 / 7.4）"
+# libxml2 2.12 起错误回调与 xmlGetLastError 改为 const xmlError，2.15 头文件不再定义 ATTRIBUTE_UNUSED；
+# PHP 5.6 与 7.4 的 ext/libxml 仍是同一套旧接口
 program = "sh"
 args = ["-c", '''
 case "{version}" in
-  7.4.*) ;;
+  5.*|7.4.*) ;;
   *) exit 0 ;;
 esac
 python3 - <<'PY'
@@ -241,8 +275,10 @@ cwd = "{src}"
 timeout_secs = 120
 
 [[build.steps]]
-label = "适配 Clang 函数指针类型（PHP 5）"
-# PHP 5.6 zlib 模块入口直接赋型参不匹配的全局构造函数；Clang 16+ 默认视为错误，改用 Zend 自带转换宏
+label = "适配 PHP 5 旧工具链（Clang / ARM64 / GD XPM）"
+# - PHP 5.6 zlib 模块入口直接赋型参不匹配的全局构造函数；Clang 16+ 默认视为错误，改用 Zend 自带转换宏
+# - aarch64 GCC 会把 "X" 约束分配到浮点/向量寄存器，生成非法的 mul xN,vN,vN；与 PHP 7.x 一致改用 "=&r"/"r"
+# - external libgd 不保证链接 libXpm：X11/xpm.h 与 XpmLibraryVersion 查询只属于 bundled GD（同 PHP 7.4）
 program = "sh"
 args = ["-c", '''
 case "{version}" in
@@ -251,6 +287,31 @@ case "{version}" in
 esac
 sed -i.bak 's/ZEND_MODULE_GLOBALS_CTOR_N(zlib),/ZEND_GINIT(zlib),/' ext/zlib/zlib.c
 grep -Fq 'ZEND_GINIT(zlib),' ext/zlib/zlib.c
+python3 - <<'PY'
+from pathlib import Path
+
+def patch(path, old, new):
+    file = Path(path)
+    text = file.read_text()
+    if old not in text:
+        raise SystemExit("补丁上下文未匹配：" + path)
+    file.write_text(text.replace(old, new, 1))
+
+patch("Zend/zend_multiply.h",
+      ': "=X"(__tmpvar), "=X"(usedval)',
+      ': "=&r"(__tmpvar), "=&r"(usedval)')
+patch("Zend/zend_multiply.h",
+      ': "X"(a), "X"(b));',
+      ': "r"(a), "r"(b));')
+patch("ext/gd/gd.c",
+      "#ifdef HAVE_GD_XPM\n# include <X11/xpm.h>\n#endif",
+      "#if defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)\n# include <X11/xpm.h>\n#endif")
+patch("ext/gd/gd.c",
+      "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif",
+      "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n#if defined(HAVE_GD_BUNDLED)\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif\n#endif")
+PY
+grep -Fq '"=&r"(__tmpvar)' Zend/zend_multiply.h
+grep -Fq 'defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)' ext/gd/gd.c
 ''']
 cwd = "{src}"
 timeout_secs = 120
