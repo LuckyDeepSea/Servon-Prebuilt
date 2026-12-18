@@ -203,8 +203,8 @@ timeout_secs = 120
 
 [[build.steps]]
 label = "适配 libxml2 2.12+（PHP 5 / 7.4）"
-# libxml2 2.12 起错误回调与 xmlGetLastError 改为 const xmlError，2.15 头文件不再定义 ATTRIBUTE_UNUSED；
-# PHP 5.6 与 7.4 的 ext/libxml 仍是同一套旧接口
+# libxml2 2.12 起错误回调与 xmlGetLastError 改为 const xmlError，2.15 头文件不再定义 ATTRIBUTE_UNUSED
+# （PHP 5 也没有 ZEND_ATTRIBUTE_UNUSED，直接去掉属性）；PHP 5.6 与 7.4 的 ext/libxml 仍是同一套旧接口
 program = "sh"
 args = ["-c", '''
 case "{version}" in
@@ -232,7 +232,7 @@ patch("ext/libxml/libxml.c",
       "#include <libxml/xmlsave.h>\n#include <libxml/entities.h>\n")
 patch("ext/libxml/libxml.c",
       "int compression ATTRIBUTE_UNUSED)",
-      "int compression ZEND_ATTRIBUTE_UNUSED)")
+      "int compression)")
 patch("ext/libxml/libxml.c",
       "static int _php_libxml_free_error(xmlErrorPtr error)\n"
       "{\n"

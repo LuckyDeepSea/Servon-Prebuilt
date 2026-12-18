@@ -99,7 +99,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   ICU >=74 向 Makefile `CXXFLAGS_CLEAN` 追加 `-std=gnu++17`（PHP 7.4 的 intl 配置强制 `-std=c++11`，5.6 默认标准过旧）；
   PHP <8.0 统一改用 external libgd（`--with-gd={gd_prefix}` / `--with-external-gd`，避开旧 `PHP_TEST_BUILD` 的
   `AC_RUN_IFELSE` 在 macOS arm64 上失败），PHP 5 与 7.4 在 configure 后共用 libxml2 2.12+ 的 const 回调/错误结构、
-  头文件与 `ATTRIBUTE_UNUSED` 兼容；PHP 5 为 zlib 模块入口改用 Zend `ZEND_GINIT` 转换宏（Clang 16+ 默认报错），
+  头文件并去掉 `ATTRIBUTE_UNUSED`（PHP 5 没有 `ZEND_ATTRIBUTE_UNUSED`）；PHP 5 为 zlib 模块入口改用 Zend `ZEND_GINIT` 转换宏（Clang 16+ 默认报错），
   aarch64 GCC 下把 `Zend/zend_multiply.h` 的 `"X"` 内联汇编约束改为 `"=&r"`/`"r"`（避免把向量寄存器传给 `mul`/`smulh`，同 PHP 7.x），
   且 external libgd 的 XPM 只保留 bundled GD 的 `X11/xpm.h` 与 `XpmLibraryVersion()` 查询（同 PHP 7.4，external libgd 不保证链接 libXpm）；
   macOS 上 PHP <8.2 的旧 bundled PCRE/PCRE2 sljit 补 `<libkern/OSCacheControl.h>` 声明 `sys_icache_invalidate`（Clang 16+ 拒绝隐式声明）；
@@ -357,6 +357,7 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 ## 已验证
 
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
+- ⚠️ CI run `50351732948`（`42a1b26`）复核：Apache EOL Linux 四版本全部成功；PHP 5.6 Linux 的 `ext/libxml/libxml.c` 因 `ZEND_ATTRIBUTE_UNUSED` 在 PHP 5 未定义而编译失败，已改为直接去掉该属性（libxml2 2.9 SDK / 2.15.4 头文件本地语法编译通过，审计 #13；复验结果以 GitHub Actions 为准）。
 - ⚠️ CI run `50336962616`（`00bb1e3`）失败修复（审计 #12）：Apache 2.3 PCRE 兼容与 `PROGRAM_LDADD` 链接顺序、macOS Apache 用 `?if:macos` 传 `--with-z=/usr` 避免 Xcode SDK 旧 APR stub 抢先链接、PHP 5.6 ARM64 `zend_multiply.h` 约束 / external libgd XPM 查询 / bundled sljit 声明 / libxml2 2.12+ 适配；本地已验证补丁步骤与 Apache 2.2.34/2.3.8 构建链接；复验状态以 GitHub Actions 为准，完整历史见应用仓库 `docs/audit/history.md`；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
 
