@@ -29,6 +29,8 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -88,6 +90,23 @@ const platformKey = `${PLATFORM.os}-${ARCH}`;
 
 // ---------------------------------------------------------------- 工具
 
+// 单行可能极长（PHP libtool 编译命令 2KB+），统一截宽避免错误信息被日志 64KB 截断
+const clipLine = (line, max = 360) => (line.length > max ? `${line.slice(0, max)}…` : line);
+
+/** 从完整输出中提取可定位根因的错误行（去重、保留顺序）。 */
+const diagnosticLines = (text) =>
+  String(text ?? '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line &&
+        /(?:^|\b)(?:fatal error|error:|undefined reference|No such file or directory|cannot find|collect2: error|ld: |configure: error)/i.test(
+          line,
+        ) &&
+        !/-Wno-error|error_reporting|\.(?:c|h):\d+:.*warning:/i.test(line),
+    );
+
 const run = (cmd, cmdArgs, opts = {}) => {
   if (dryRun) {
     console.log(`  [dry-run] ${cmd} ${cmdArgs.join(' ')}`);
@@ -100,25 +119,18 @@ const run = (cmd, cmdArgs, opts = {}) => {
     maxBuffer: 512 * 1024 * 1024,
     ...opts,
   });
-  const tail = (text, lines = 60) => String(text ?? '').split('\n').slice(-lines).join('\n');
-  const output = [tail(result.stdout), tail(result.stderr)].filter((part) => part.trim()).join('\n');
-  const diagnosticLines = (text) =>
+  const tail = (text, lines = 60) =>
     String(text ?? '')
       .split('\n')
-      .map((line) => line.trim())
-      .filter(
-        (line) =>
-          line &&
-          /(?:^|\b)(?:fatal error|error:|undefined reference|No such file or directory|cannot find|collect2: error|ld: |configure: error)/i.test(
-            line,
-          ) &&
-          !/-Wno-error|error_reporting|\.(?:c|h):\d+:.*warning:/i.test(line),
-      );
+      .slice(-lines)
+      .map((line) => clipLine(line))
+      .join('\n');
+  const output = [tail(result.stdout), tail(result.stderr)].filter((part) => part.trim()).join('\n');
   const diagnostics = [
     ...new Set([...diagnosticLines(result.stderr), ...diagnosticLines(result.stdout)]),
   ].slice(-25);
   const diagnosticSummary = diagnostics.length
-    ? `\n错误摘要：\n${diagnostics.join('\n')}`
+    ? `错误摘要：\n${diagnostics.map((line) => clipLine(line, 500)).join('\n')}\n`
     : '';
 
   if (result.error) {
@@ -136,7 +148,7 @@ const run = (cmd, cmdArgs, opts = {}) => {
   if (result.status !== 0) {
     // 带上参数（常含被操作的文件路径），否则 "patchelf: open: Permission denied" 看不出是哪个文件
     const error = new Error(
-      `${cmd} ${cmdArgs.join(' ')} 失败（退出码 ${result.status}），以下为输出末尾 60 行：\n${output}${diagnosticSummary}`,
+      `${cmd} ${cmdArgs.join(' ')} 失败（退出码 ${result.status}）：\n${diagnosticSummary}以下为输出末尾 60 行：\n${output}`,
     );
     error.exitCode = result.status;
     throw error;
@@ -690,8 +702,42 @@ if (!dryRun) {
   mkdirSync(prefix, { recursive: true });
 }
 
+// 旧依赖缓存/安装后补齐动态库链接名（libcrypto.dylib / libcrypto.so 等），
+// 避免缓存恢复或安装只留下带版本号的文件，导致 configure 链接探测误判缺库。
+const ensureLegacyLinkerNames = (root) => {
+  if (!root) return;
+  const libDir = join(root, 'lib');
+  if (!existsSync(libDir)) return;
+  const entries = readdirSync(libDir);
+  for (const lib of ['crypto', 'ssl']) {
+    const prefix = osFamily === 'darwin' ? `lib${lib}.` : `lib${lib}.so.`;
+    const real = entries.find((name) => {
+      if (!name.startsWith(prefix)) return false;
+      if (osFamily === 'darwin' && !name.endsWith('.dylib')) return false;
+      return !lstatSync(join(libDir, name)).isSymbolicLink();
+    });
+    if (!real) continue;
+    const link = join(libDir, osFamily === 'darwin' ? `lib${lib}.dylib` : `lib${lib}.so`);
+    let ok = false;
+    try {
+      ok = realpathSync(link) === realpathSync(join(libDir, real));
+    } catch {
+      ok = false;
+    }
+    if (ok) continue;
+    try {
+      unlinkSync(link);
+    } catch {
+      // 链接不存在时无需清理
+    }
+    symlinkSync(real, link);
+    console.log(`    修复旧库链接：${basename(link)} -> ${real}`);
+  }
+};
+
 // EOL 准备：旧 Apache/APR 的 config.guess/sub 不认新架构（aarch64/arm64），统一替换为系统版本
 if (!dryRun && eolMode) {
+  ensureLegacyLinkerNames(legacyOpenSsl);
   const guessSrc = process.env.SERVON_CONFIG_GUESS;
   const subSrc = process.env.SERVON_CONFIG_SUB;
   if (guessSrc && existsSync(guessSrc)) {
@@ -746,6 +792,17 @@ for (const step of manifest.build.steps) {
     if (step.ignore_exit_code && typeof error.exitCode === 'number') {
       console.warn(`    ⚠ 步骤失败但清单允许忽略：${error.message.split('\n')[0]}`);
       continue;
+    }
+    if (error instanceof Error) {
+      const configLog = join(cwd, 'config.log');
+      if (existsSync(configLog)) {
+        const failures = [...new Set(diagnosticLines(readFileSync(configLog, 'utf8')))].slice(-10);
+        if (failures.length > 0) {
+          error.message += `\nconfig.log 摘要：\n${failures
+            .map((line) => clipLine(line, 300))
+            .join('\n')}`;
+        }
+      }
     }
     throw error;
   }

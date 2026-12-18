@@ -2,7 +2,7 @@ schema = 1
 id = "ruby"
 name = "Ruby"
 category = "runtime"
-description = "Ruby 运行时（含 gem / bundler），支持多版本并存（扩展槽位，源码构建）"
+description = "Ruby 运行时（含 gem；Ruby 2.6+ 自带 bundler），支持多版本并存（扩展槽位，源码构建）"
 homepage = "https://www.ruby-lang.org"
 docs = "https://www.ruby-lang.org/en/documentation/"
 tags = ["ruby", "gem", "runtime"]
@@ -13,7 +13,7 @@ multi_instance = true
 [bin]
 ruby = "bin/ruby"
 gem = "bin/gem"
-bundle = "bin/bundle"
+# 不要求 bin/bundle：Ruby 2.4/2.5 上游不带 bundler；2.6+ 仍随安装存在于 bin/ 并由 PATH 找到
 
 [env]
 GEM_HOME = "{data}/gems"

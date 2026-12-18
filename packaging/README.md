@@ -88,10 +88,13 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   QUIC API，不会启用 HTTP/3 模块）；
   旧源码还可能触发 GCC 新告警/旧归档（用 `-std=gnu17` 与针对性 `-Wno-error` 降级），清单与缓存会按实际日志继续补齐兼容。
   构建器按平台/版本注入 `platform_cflags`（macOS 旧 Ruby（<=3.2）的 Clang 兼容参数、macOS Memcached 的 `-DHAVE_HTONLL`、Apache 2.0 的 `-DSTACK=_STACK`）与
-  `platform_libs`（Linux `-lcrypt`，经 Apache configure 的 `LIBS` 进入 `EXTRA_LIBS`）；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
+  `platform_libs`（Linux `-lcrypt`，在 make 编译/安装步骤用 `EXTRA_LIBS` 注入，供 support 工具链接）；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
   `PKG_CONFIG_PATH`，避免 Ruby `ext/openssl` 等通过 `pkg-config` 误选系统/Homebrew 的 OpenSSL 3；旧 Memcached（>=1.3）configure 加 `--disable-coverage` 避开 macOS 缺失 `-lgcov`，
   CFLAGS 增加 `-D_GNU_SOURCE -fcommon -fno-strict-aliasing`；EOL 分支还会生成由 `pkg-config`
   驱动的 `icu-config` 兼容脚本（`$RUNNER_TEMP/eol-bin` 加入 PATH），供 PHP 5.6–7.3 的 intl configure 使用。
+  PHP 清单统一在 `CPPFLAGS` 加 `-DU_DEFINE_FALSE_AND_TRUE=1`（ICU 68+ 默认不再导出 TRUE/FALSE），
+  并在 configure 后对 PHP <7.4 同步 ICU 70 的 `BreakIterator::operator==` 返回类型（`UBool` → `bool`）；
+  EOL 旧依赖恢复后还会修复未版本化动态库链接名（`libcrypto.dylib` / `libssl.dylib`），避免缓存恢复缺链接导致 configure 误判。
 
 已实测（`node plan.mjs --lines 1 --per-line 1`）：7 个需要源码构建的服务
 （apache / nginx / php / postgresql / redis / ruby / memcached）均能自动发现版本；
@@ -265,7 +268,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
    风格，按文件名匹配）；两者都没有时只告警；若清单显式声明了 `sha256` / `checksum_url`
    却引用了未提供的模板变量，直接失败（不会静默降级为无校验）；
 3. **构建**：按 `build.steps` 执行（`{src}` / `{prefix}` / 版本变量自动展开），装到哨兵前缀；
-   步骤失败时除末尾 60 行外还会附上从完整 stdout/stderr 提取的 `错误摘要`（error / undefined reference / configure error 等），避免根因被后续编译命令挤出末尾；
+   步骤失败时除末尾 60 行外还会附上从完整 stdout/stderr 或 `config.log` 提取的 `错误摘要`（error / undefined reference / configure error 等），并限制单行宽度，避免根因被后续编译命令挤出末尾或被日志长度截断；
 4. **可重定位**（关键，也是最容易出错的一步）：
    - 用一个**队列**处理依赖闭包：从前缀里的可执行文件 / 库起步，复制进 `lib/` 的库**同样入队**，
      继续处理它自己的依赖（否则 `libssl → libcrypto` 这类传递依赖既不会打包也不会改写）；
@@ -343,7 +346,8 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
 - ⚠️ CI run `50164130109`（69babc3）维护中版本产出成功，EOL 版本出现失败：已针对日志补齐旧 C 标准/告警抑制、PHP 5.6 zlib/png/curl、PHP 7.4 external libgd 与 libpq、macOS arm64 OpenSSL 1.0.2 构建、以及 nginx/php/ruby/apache/memcached 的版本条件；待提交后的新一轮 EOL 分支实跑复验；
-- ⚠️ CI run `50220650165`（26fa39f）维护中 PHP 全部因缺少 `version_sha` 失败、维护中/EOL Ruby 全部在 `CFLAGS` 校验失败；EOL Linux 还存在 Apache crypt/STACK、Memcached `-D_GNU_SOURCE`/`-fcommon`/严格别名、PHP 5.6 `icu-config`、旧 OpenSSL 库未被 `ldd` 收集等问题；macOS 后完成的任务另有 Apache 头文件探测（`apr-1.0` vs `apr-1`）、Memcached 1.3.3 `-lgcov`、1.5.22 `htonll` 内建宏冲突、Ruby 2.5.9 `ext/openssl` 经 `pkg-config` 误用 OpenSSL 3、PHP 7.4 外部 GD 编译失败（与 Linux 同因）：已按本文上述方案修复（plan 补齐 `checksum_url`、平台兼容参数按服务+平台+版本注入、EOL `icu-config` 兼容脚本、legacy OpenSSL `pkgconfig` 前置、`LIBS` 注入 `-lcrypt`、头文件目录别名、Memcached `--disable-coverage` 与 `-DHAVE_HTONLL`、GD_FLIP 宏、legacy ldd 收集、诊断摘要），待推送后新一轮 CI 实跑复验；
+- ⚠️ CI run `50220650165`（26fa39f）维护中 PHP 全部因缺少 `version_sha` 失败、维护中/EOL Ruby 全部在 `CFLAGS` 校验失败；EOL Linux 还存在 Apache crypt/STACK、Memcached `-D_GNU_SOURCE`/`-fcommon`/严格别名、PHP 5.6 `icu-config`、旧 OpenSSL 库未被 `ldd` 收集等问题；macOS 后完成的任务另有 Apache 头文件探测（`apr-1.0` vs `apr-1`）、Memcached 1.3.3 `-lgcov`、1.5.22 `htonll` 内建宏冲突、Ruby 2.5.9 `ext/openssl` 经 `pkg-config` 误用 OpenSSL 3、PHP 7.4 外部 GD 编译失败（与 Linux 同因）：已按本文上述方案修复（plan 补齐 `checksum_url`、平台兼容参数按服务+平台+版本注入、EOL `icu-config` 兼容脚本、legacy OpenSSL `pkgconfig` 前置、头文件目录别名、Memcached `--disable-coverage` 与 `-DHAVE_HTONLL`、GD_FLIP 宏、legacy ldd 收集、诊断摘要），待推送后新一轮 CI 实跑复验；
+- ⚠️ CI run `50230127471`（4d97e49）已确认：Apache 2.3.8 Linux support 工具需 make `EXTRA_LIBS=-lcrypt`；PHP 5.6/7.4 在 ICU 70 下需 `-DU_DEFINE_FALSE_AND_TRUE=1`，PHP <7.4 还需同步 `BreakIterator::operator==` 返回类型；Ruby 2.4/2.5 上游无 `bin/bundle`，清单不再把它当必选角色；Apache macOS 链接旧 OpenSSL 的 configure 探测异常已由旧库链接名修复与 `config.log` 摘要兜底，待下一轮 CI 复验；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
 
 ## 注意

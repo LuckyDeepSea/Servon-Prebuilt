@@ -135,9 +135,25 @@ args = [
   "?if:iconv_prefix:--with-iconv={iconv_prefix}",
 ]
 # PHP 7.4 external libgd 需要翻转常量宏（libgd 2.3.3 头文件未导出）；bundled libgd 兼容
-env = { CPPFLAGS = "-DGD_FLIP_HORINZONTAL=1 -DGD_FLIP_VERTICAL=2 -DGD_FLIP_BOTH=3" }
+# ICU 68+ 默认不再导出 TRUE/FALSE 宏，PHP 5.6/7.4 的 intl 源码仍在使用
+env = { CPPFLAGS = "-DGD_FLIP_HORINZONTAL=1 -DGD_FLIP_VERTICAL=2 -DGD_FLIP_BOTH=3 -DU_DEFINE_FALSE_AND_TRUE=1" }
 cwd = "{src}"
 timeout_secs = 900
+
+[[build.steps]]
+label = "适配 ICU 70（PHP < 7.4）"
+# ICU 70 将 BreakIterator::operator== 的返回类型从 UBool 改为 bool，旧 PHP 覆写签名需同步
+program = "sh"
+args = ["-c", '''
+case "{version}" in
+  5.*|7.[0-3].*)
+    sed -i.bak 's/UBool operator==/bool operator==/' ext/intl/breakiterator/codepointiterator_internal.h
+    sed -i.bak 's/UBool CodePointBreakIterator::operator==/bool CodePointBreakIterator::operator==/' ext/intl/breakiterator/codepointiterator_internal.cpp
+    ;;
+esac
+''']
+cwd = "{src}"
+timeout_secs = 120
 
 [[build.steps]]
 label = "编译"
