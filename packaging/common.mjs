@@ -177,6 +177,10 @@ export const compareVersions = (a, b) => {
 /** 版本降序比较（供 `sort` 用，最新的在前）。 */
 export const compareVersionsDesc = (a, b) => compareVersions(b, a);
 
+/** 占位符名可含 `-`（如 `{libpq-fe_prefix}`），因此匹配任意非花括号字符。 */
+export const expandVars = (input, vars = {}) =>
+  String(input).replace(/\{([^{}]+)\}/g, (_, key) => vars[key] ?? '');
+
 /**
  * 条件表达式：`var`（变量存在且非空）、`!var`（变量不存在或为空）、
  * `ver>=1.25.0`（版本比较），支持 `&&` 组合。

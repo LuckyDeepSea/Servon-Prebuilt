@@ -134,6 +134,8 @@ args = [
   # macOS 的 iconv 在 libSystem 里，configure 探测不到；brew 的 libiconv 存在时才加这个参数
   "?if:iconv_prefix:--with-iconv={iconv_prefix}",
 ]
+# PHP 7.4 external libgd 需要翻转常量宏（libgd 2.3.3 头文件未导出）；bundled libgd 兼容
+env = { CPPFLAGS = "-DGD_FLIP_HORINZONTAL=1 -DGD_FLIP_VERTICAL=2 -DGD_FLIP_BOTH=3" }
 cwd = "{src}"
 timeout_secs = 900
 
@@ -400,6 +402,8 @@ json_field = "filename"
 json_skip_flag = "museum"
 pattern = 'php-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'
 json_sha256 = "sha256"
+# GitHub 合并进来的旧补丁版本没有校验和：按版本查询 php.net releases JSON 补齐
+checksum_url = "https://www.php.net/releases/index.php?json&version={version}"
 
 # ---------------------------------------------------------------- 扩展
 # kind = "bundled"：随本次构建一起编译进 PHP（configure 已启用），始终可用

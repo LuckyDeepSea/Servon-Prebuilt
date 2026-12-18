@@ -12,7 +12,7 @@
 import { appendFileSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { ROOT, compareVersions, compareVersionsDesc, parseArgs, resolveManifestDir, toJsRegex } from './common.mjs';
+import { ROOT, compareVersions, compareVersionsDesc, expandVars, parseArgs, resolveManifestDir, toJsRegex } from './common.mjs';
 
 const args = parseArgs();
 
@@ -230,8 +230,7 @@ const collectObjects = (value, out = []) => {
  * 为 true 的归档条目（如 php.net museum）；
  * 没声明时兜底为「收集所有字符串按正则抓版本」。
  */
-const discoverJson = async (spec) => {
-  const data = JSON.parse(await fetchText(spec.url));
+const extractJsonEntries = (spec, data) => {
   const found = new Map();
   const pattern = toJsRegex(spec.pattern, 'g');
 
@@ -274,6 +273,29 @@ const discoverJson = async (spec) => {
   walk(data);
   for (const text of strings) mergeEntries(found, extractEntries(spec, text, pattern));
   return [...found.values()];
+};
+
+const discoverJson = async (spec) =>
+  extractJsonEntries(spec, JSON.parse(await fetchText(spec.url)));
+
+/** 补齐缺少 sha256 的候选（例如 GitHub 合并进来的 PHP 旧补丁版本）。 */
+const fillChecksums = async (spec, entries) => {
+  const template = spec.checksum_url;
+  if (!template || spec.kind !== 'json') return;
+  for (const entry of entries) {
+    if (entry.sha256) continue;
+    const url = expandVars(template, { ...(entry.vars ?? {}), version: entry.version });
+    try {
+      const data = JSON.parse(await fetchText(url));
+      const found = extractJsonEntries(spec, data).find(
+        (item) => item.version === entry.version && item.sha256,
+      );
+      if (!found) throw new Error('校验和响应中没有该版本的匹配文件');
+      entry.sha256 = found.sha256;
+    } catch (error) {
+      throw new Error(`${entry.version} 源码校验和获取失败（${url}）：${error.message}`);
+    }
+  }
 };
 
 const discoverVersions = async (spec) => {
@@ -416,6 +438,16 @@ for (const manifest of manifests.values()) {
   if (entries.length === 0) {
     console.error(`  ⚠ ${id} 未发现任何版本`);
     continue;
+  }
+  await fillChecksums(manifest.latest, entries);
+  const requiresVersionSha = Object.values(manifest.platforms ?? {}).some((template) =>
+    `${template.sha256 ?? ''}${template.checksum_url ?? ''}`.includes('{version_sha}'),
+  );
+  if (requiresVersionSha) {
+    const missing = entries.find((entry) => !entry.sha256);
+    if (missing) {
+      throw new Error(`${id} ${missing.version} 缺少源码校验和（清单平台模板引用 {version_sha}）`);
+    }
   }
   discoveredServices += 1;
   const cycles = manifest.latest.eol_api

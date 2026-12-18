@@ -99,7 +99,8 @@ args = [
   "?if:ver>=2.2:--enable-filter",
 ]
 cwd = "{src}"
-env = { CFLAGS = "-O2 -g -std=gnu17 -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types" }
+# 旧 Apache 2.0 的 mod_ssl 需要 OpenSSL 0.9 的 STACK 类型；旧版 htpasswd 的 crypt 需经 LIBS 注入 libcrypt
+env = { CFLAGS = "-O2 -g -std=gnu17 {platform_cflags} -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types", LIBS = "{platform_libs}" }
 timeout_secs = 900
 
 [[build.steps]]

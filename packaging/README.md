@@ -69,6 +69,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 读取各清单的 `[latest]` 自动发现配置，直接向官方来源要版本号：
 GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Tags（最多 8 页 / 800 个标签，与应用侧 `discover.rs` 一致）；
 `[latest].json_items`（PHP 为 `source`）会遍历条目下的文件记录并按文件名正则选中的记录（如 `.tar.gz`）配对 sha256；`json_skip_flag`（PHP 为 `museum`）会跳过对应布尔字段为 true 的 JSON 归档条目，未声明的 JSON 源不受影响。
+`[latest].checksum_url`（仅 `json`，模板支持 `{version}` 与版本 vars）用于补齐 GitHub `merge` 等来源缺少 `sha256` 的版本：PHP 按 `https://www.php.net/releases/index.php?json&version={version}` 逐版本查询并复用 `json_items` / `json_field` / `json_sha256` 抽取（占位符展开与 `build.mjs` 共用 `common.mjs::expandVars`）；查询失败或响应缺少匹配 sha 直接失败；平台模板引用 `{version_sha}` 时，任何候选缺校验和都会让规划直接失败（与 Servon 端 `discover.rs` 的补齐/排除逻辑对齐）。
 
 | 策略 | 覆盖服务 |
 | --- | --- |
@@ -86,6 +87,11 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   避免与系统 OpenSSL 3 的旧 API 不兼容（Linux 22.04/24.04 的 nginx EOL 1.25–1.29 因系统 OpenSSL 3.0 缺少
   QUIC API，不会启用 HTTP/3 模块）；
   旧源码还可能触发 GCC 新告警/旧归档（用 `-std=gnu17` 与针对性 `-Wno-error` 降级），清单与缓存会按实际日志继续补齐兼容。
+  构建器按平台/版本注入 `platform_cflags`（macOS 旧 Ruby（<=3.2）的 Clang 兼容参数、macOS Memcached 的 `-DHAVE_HTONLL`、Apache 2.0 的 `-DSTACK=_STACK`）与
+  `platform_libs`（Linux `-lcrypt`，经 Apache configure 的 `LIBS` 进入 `EXTRA_LIBS`）；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
+  `PKG_CONFIG_PATH`，避免 Ruby `ext/openssl` 等通过 `pkg-config` 误选系统/Homebrew 的 OpenSSL 3；旧 Memcached（>=1.3）configure 加 `--disable-coverage` 避开 macOS 缺失 `-lgcov`，
+  CFLAGS 增加 `-D_GNU_SOURCE -fcommon -fno-strict-aliasing`；EOL 分支还会生成由 `pkg-config`
+  驱动的 `icu-config` 兼容脚本（`$RUNNER_TEMP/eol-bin` 加入 PATH），供 PHP 5.6–7.3 的 intl configure 使用。
 
 已实测（`node plan.mjs --lines 1 --per-line 1`）：7 个需要源码构建的服务
 （apache / nginx / php / postgresql / redis / ruby / memcached）均能自动发现版本；
@@ -106,12 +112,16 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
 | 清单字段 | 作用 | 流水线实现 |
 | --- | --- | --- |
 | `build.requires` | 构建工具预检（缺失即失败） | `which` 检查；可用 `overrides.json` 的 `skip_requires` 放宽 |
-| `build.requires_libs` | 头文件探测，注入 `<库名>_prefix`；支持 `?if:<cond>:<header>` 版本条件（如 PHP 7.4 的 `gd.h`）；PHP 7.4 使用 external libgd 避开旧 `AC_RUN_IFELSE` 探测 | 含多架构 / 版本化 include 目录与 brew 公式映射 |
+| `build.requires_libs` | 头文件探测，注入 `<库名>_prefix`；支持 `?if:<cond>:<header>` 版本条件（如 PHP 7.4 的 `gd.h`）；兼容 Debian `apr-1.0/` 与 Homebrew `apr-1/` 目录别名；PHP 7.4 使用 external libgd 避开旧 `AC_RUN_IFELSE` 探测 | 含多架构 / 版本化 include 目录与 brew 公式映射 |
 | `build.probe_prefixes` | 只认 Homebrew 公式的前缀（如 macOS 的 libiconv） | 校验头文件存在后才注入 |
 | `build.brew_formula_rules` | 按版本区间选 brew 公式（`库名 -> 规则列表`，自上而下第一条命中） | 用于「新版才支持新依赖」，如 OpenSSL 4 只兼容 PHP 8.4+；不写则按库名问 brew |
 | `?if:<cond>:<arg>` | 条件参数：`var` / `!var` / `ver>=1.25.0` 等版本比较，支持 `&&` 组合 | 展开前校验，下载地址变量缺失即失败 |
 | `?if:jobs:-j{jobs}` | 并行度 | `min(核数, 内存GiB/2)`，上限 8 |
 | `sha256 = "{version_sha}"` | 版本级校验和 | 由 plan 传入的 `sha256` 注入 |
+| `[latest].checksum_url` | JSON 源缺校验和时按版本补齐 | `plan.mjs` 复用 JSON 记录规则，缺 `{version_sha}` 硬失败 |
+
+> 清单的 `build.steps[].env` 可引用构建器注入的 `{platform_cflags}` / `{platform_libs}`；
+> 它们由 `packaging/build.mjs` 与应用侧 `services/generic.rs` 使用同一套版本/平台条件计算。
 
 ## 补发产物（构建成功但发布失败时）
 
@@ -169,6 +179,8 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 1. **冒烟检查**：缺少清单声明的任何 bin 角色直接抛错（不打包 / 不写索引）；bin 存在时对每个 bin 角色跑 `--version` / `-v` / `-V`，都没有输出才只告警；
 2. **重定位自检**：macOS 校验 `@rpath/` 指向的库都在 `lib/`；Linux **不设** `LD_LIBRARY_PATH` 直接跑 `ldd`，
    只认各对象自己的 rpath——这样 rpath 算错也会暴露；
+   Linux 依赖收集阶段（尚未改写 rpath 时）会临时把 EOL 旧 OpenSSL/PCRE 的 `lib/` 放进 `LD_LIBRARY_PATH`，
+   这样 `libssl.so.1.0.0` / `1.1.1` 等旧库才能被 `ldd` 解析并复制进 `lib/`；随后仍用清空环境自检确保只靠 rpath；
 3. **缺库即失败**：重定位后自检仍有缺失就抛错，**不让构建通过**（否则会发布一个装上跑不起来的包）；
    自检同时检查每个对象**没有残留非 `@loader_path` 的 LC_RPATH**。
 
@@ -253,6 +265,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
    风格，按文件名匹配）；两者都没有时只告警；若清单显式声明了 `sha256` / `checksum_url`
    却引用了未提供的模板变量，直接失败（不会静默降级为无校验）；
 3. **构建**：按 `build.steps` 执行（`{src}` / `{prefix}` / 版本变量自动展开），装到哨兵前缀；
+   步骤失败时除末尾 60 行外还会附上从完整 stdout/stderr 提取的 `错误摘要`（error / undefined reference / configure error 等），避免根因被后续编译命令挤出末尾；
 4. **可重定位**（关键，也是最容易出错的一步）：
    - 用一个**队列**处理依赖闭包：从前缀里的可执行文件 / 库起步，复制进 `lib/` 的库**同样入队**，
      继续处理它自己的依赖（否则 `libssl → libcrypto` 这类传递依赖既不会打包也不会改写）；
@@ -330,6 +343,7 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
 - ⚠️ CI run `50164130109`（69babc3）维护中版本产出成功，EOL 版本出现失败：已针对日志补齐旧 C 标准/告警抑制、PHP 5.6 zlib/png/curl、PHP 7.4 external libgd 与 libpq、macOS arm64 OpenSSL 1.0.2 构建、以及 nginx/php/ruby/apache/memcached 的版本条件；待提交后的新一轮 EOL 分支实跑复验；
+- ⚠️ CI run `50220650165`（26fa39f）维护中 PHP 全部因缺少 `version_sha` 失败、维护中/EOL Ruby 全部在 `CFLAGS` 校验失败；EOL Linux 还存在 Apache crypt/STACK、Memcached `-D_GNU_SOURCE`/`-fcommon`/严格别名、PHP 5.6 `icu-config`、旧 OpenSSL 库未被 `ldd` 收集等问题；macOS 后完成的任务另有 Apache 头文件探测（`apr-1.0` vs `apr-1`）、Memcached 1.3.3 `-lgcov`、1.5.22 `htonll` 内建宏冲突、Ruby 2.5.9 `ext/openssl` 经 `pkg-config` 误用 OpenSSL 3、PHP 7.4 外部 GD 编译失败（与 Linux 同因）：已按本文上述方案修复（plan 补齐 `checksum_url`、平台兼容参数按服务+平台+版本注入、EOL `icu-config` 兼容脚本、legacy OpenSSL `pkgconfig` 前置、`LIBS` 注入 `-lcrypt`、头文件目录别名、Memcached `--disable-coverage` 与 `-DHAVE_HTONLL`、GD_FLIP 宏、legacy ldd 收集、诊断摘要），待推送后新一轮 CI 实跑复验；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
 
 ## 注意

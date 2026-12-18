@@ -36,7 +36,9 @@ import { parse as parseToml } from 'smol-toml';
 import {
   BREW_FORMULA,
   ROOT,
+  compareVersions,
   conditionalValue,
+  expandVars,
   isCoreSystemLib,
   isMacosSystemLib,
   parseArgs,
@@ -100,6 +102,24 @@ const run = (cmd, cmdArgs, opts = {}) => {
   });
   const tail = (text, lines = 60) => String(text ?? '').split('\n').slice(-lines).join('\n');
   const output = [tail(result.stdout), tail(result.stderr)].filter((part) => part.trim()).join('\n');
+  const diagnosticLines = (text) =>
+    String(text ?? '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(
+        (line) =>
+          line &&
+          /(?:^|\b)(?:fatal error|error:|undefined reference|No such file or directory|cannot find|collect2: error|ld: |configure: error)/i.test(
+            line,
+          ) &&
+          !/-Wno-error|error_reporting|\.(?:c|h):\d+:.*warning:/i.test(line),
+      );
+  const diagnostics = [
+    ...new Set([...diagnosticLines(result.stderr), ...diagnosticLines(result.stdout)]),
+  ].slice(-25);
+  const diagnosticSummary = diagnostics.length
+    ? `\n错误摘要：\n${diagnostics.join('\n')}`
+    : '';
 
   if (result.error) {
     // ENOBUFS（输出超限）/ 超时（ETIMEDOUT）/ 被信号终止（常见于 OOM）
@@ -116,7 +136,7 @@ const run = (cmd, cmdArgs, opts = {}) => {
   if (result.status !== 0) {
     // 带上参数（常含被操作的文件路径），否则 "patchelf: open: Permission denied" 看不出是哪个文件
     const error = new Error(
-      `${cmd} ${cmdArgs.join(' ')} 失败（退出码 ${result.status}），以下为输出末尾 60 行：\n${output}`,
+      `${cmd} ${cmdArgs.join(' ')} 失败（退出码 ${result.status}），以下为输出末尾 60 行：\n${output}${diagnosticSummary}`,
     );
     error.exitCode = result.status;
     throw error;
@@ -208,9 +228,8 @@ const sameOrBuildCopy = (known, candidate, target) =>
   sameContent(known, candidate) ||
   inSourceTree(candidate);
 
-// 占位符名可含 `-`（如 `{libpq-fe_prefix}`），因此匹配任意非花括号字符
-const expand = (input, vars) =>
-  String(input).replace(/\{([^{}]+)\}/g, (_, key) => vars[key] ?? '');
+// 占位符展开统一复用 common.mjs::expandVars
+const expand = expandVars;
 
 /**
  * 展开构建步骤参数：`?if:<cond>:<arg>` 仅在条件成立时保留（与 Rust 端一致）。
@@ -262,6 +281,17 @@ const opensslAtLeast = (header, needMajor, needMinor) => {
   }
 };
 
+/** 头文件路径的目录别名：Debian 把 APR 头文件放在 apr-1.0/，上游 / Homebrew 放在 apr-1/。 */
+const headerVariants = (lib) => {
+  const slash = lib.indexOf('/');
+  if (slash <= 0) return [lib];
+  const dir = lib.slice(0, slash);
+  const rest = lib.slice(slash + 1);
+  if (dir.endsWith('.0')) return [lib, `${dir.slice(0, -2)}/${rest}`];
+  if (/\d$/.test(dir)) return [lib, `${dir}.0/${rest}`];
+  return [lib];
+};
+
 const probeLibs = (requiresLibs, build, version) => {
   const vars = {};
   const missing = [];
@@ -299,7 +329,8 @@ const probeLibs = (requiresLibs, build, version) => {
       }
     }
     const roots = [...brewRoots, ...LIB_ROOTS, ...extraRoots];
-    const hit = roots.find((root) => existsSync(join(root, lib)));
+    const variants = headerVariants(lib);
+    const hit = roots.find((root) => variants.some((relative) => existsSync(join(root, relative))));
     if (hit) {
       vars[`${name}_prefix`] = hit.replace(/\/include(?:\/.*)?$/, '');
       // OpenSSL >= 3.2 才有 QUIC API（nginx 的 --with-http_v3_module 依赖它）；
@@ -625,7 +656,35 @@ if (legacyPcre) {
   legacyVars.legacy_pcre = legacyPcre;
   console.log(`    旧版 PCRE1 前缀：${legacyVars.legacy_pcre}`);
 }
-const buildVars = { ...vars, ...libVars, ...legacyVars, src, prefix, jobs: String(safeJobs) };
+// 平台 / 旧版本工具链兼容参数，由清单通过 {platform_cflags} / {platform_libs} 引用：
+// - macOS Clang 17+ 上旧 Ruby（<=3.2）会误用 C2x __has_c_attribute，需显式禁用；
+// - macOS 头文件把 htonll 定义为内建宏，旧 Memcached 检测不到，需要 -DHAVE_HTONLL；
+// - Apache 2.0 的 mod_ssl 仍使用 OpenSSL 0.9 的 STACK 类型，OpenSSL 1.0+ 已改名为 _STACK；
+const RUBY_LEGACY_CLANG_BELOW = '3.3';
+const APACHE_LEGACY_STACK_BELOW = '2.1';
+const platformCflags = [
+  ...(osFamily === 'darwin' &&
+  service === 'ruby' &&
+  compareVersions(version, RUBY_LEGACY_CLANG_BELOW) < 0
+    ? ['-Wno-builtin-macro-redefined', '-U__has_c_attribute']
+    : []),
+  ...(osFamily === 'darwin' && service === 'memcached' ? ['-DHAVE_HTONLL'] : []),
+  ...(service === 'apache' && compareVersions(version, APACHE_LEGACY_STACK_BELOW) < 0
+    ? ['-DSTACK=_STACK']
+    : []),
+].join(' ');
+// glibc 2.34+ 将 crypt 拆到独立 libcrypt，旧 Apache 的 htpasswd 需要显式链接
+const platformLibs = osFamily === 'linux' ? '-lcrypt' : '';
+const buildVars = {
+  ...vars,
+  ...libVars,
+  ...legacyVars,
+  src,
+  prefix,
+  jobs: String(safeJobs),
+  platform_cflags: platformCflags,
+  platform_libs: platformLibs,
+};
 if (!dryRun) {
   rmSync(prefix, { recursive: true, force: true });
   mkdirSync(prefix, { recursive: true });
@@ -653,6 +712,17 @@ if (!dryRun && eolMode) {
   }
 }
 
+// EOL 旧 OpenSSL 的 pkg-config 必须排在系统 / Homebrew 之前：Ruby 2.5 等 ext/openssl 会先
+// pkg_config("openssl")，未选旧库时会误用 OpenSSL 3 头文件（例如缺少 RSA_SSLV23_PADDING）。
+const legacyPkgConfig = legacyOpenSsl ? join(legacyOpenSsl, 'lib/pkgconfig') : null;
+const stepBaseEnv = () => {
+  const env = { ...process.env };
+  if (legacyPkgConfig && existsSync(legacyPkgConfig)) {
+    env.PKG_CONFIG_PATH = [legacyPkgConfig, env.PKG_CONFIG_PATH].filter(Boolean).join(':');
+  }
+  return env;
+};
+
 for (const step of manifest.build.steps) {
   const program = expand(step.program, buildVars);
   // 追加参数只加到第一条构建步骤（通常是 configure）
@@ -668,7 +738,7 @@ for (const step of manifest.build.steps) {
     );
     run(program, stepArgs, {
       cwd,
-      env: { ...process.env, ...stepEnv },
+      env: { ...stepBaseEnv(), ...stepEnv },
       ...(step.timeout_secs ? { timeout: step.timeout_secs * 1000 } : {}),
     });
   } catch (error) {
@@ -695,8 +765,8 @@ const isSymlink = (file) => {
  * 目标文件（.o）、静态库（.a）、core dump 等 patchelf / install_name_tool 都不支持
  * （patchelf 会报 `wrong ELF type`）。
  */
-const captureChecked = (cmd, args, label) => {
-  const result = spawnSync(cmd, args, { encoding: 'utf8' });
+const captureChecked = (cmd, args, label, env = null) => {
+  const result = spawnSync(cmd, args, { encoding: 'utf8', ...(env ? { env } : {}) });
   if (result.error || result.status !== 0) {
     const detail = (result.stderr || result.error?.message || `退出码 ${result.status}`).trim().split('\n').slice(-2).join(' | ');
     throw new Error(`${label} 失败（${cmd}）：${detail}`);
@@ -708,6 +778,18 @@ const cleanLddEnv = () => {
   const env = { ...process.env };
   delete env.LD_LIBRARY_PATH;
   delete env.LD_PRELOAD;
+  return env;
+};
+
+// 收集依赖时把 EOL 旧库目录（OpenSSL 1.0.2/1.1.1 等）放进 ldd 搜索路径；
+// 自检仍使用 cleanLddEnv，确保产物只靠自身 rpath 就能解析。
+const legacyLddEnv = () => {
+  const env = cleanLddEnv();
+  const dirs = [legacyOpenSsl, legacyPcre]
+    .filter(Boolean)
+    .map((root) => join(root, 'lib'))
+    .filter((dir) => existsSync(dir));
+  if (dirs.length > 0) env.LD_LIBRARY_PATH = dirs.join(':');
   return env;
 };
 
@@ -909,7 +991,7 @@ if (!dryRun) {
     while (queue.length > 0) {
       const bin = queue.shift();
       ensureWritable(bin);
-      const lddOut = captureChecked('ldd', [bin], `解析依赖 ${bin}`);
+      const lddOut = captureChecked('ldd', [bin], `解析依赖 ${bin}`, legacyLddEnv());
       // 这里**不能**把 `not found` 记进 missing：此刻 rpath 还没被 patchelf 改写，
       // prefix 自带的库（如 PostgreSQL 的 libpq）本来就还找不到，属于必然现象。
       // 真正的缺库判定在下方「改写 rpath 之后」的自检里；这里只收集能解析到的依赖。

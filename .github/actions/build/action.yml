@@ -38,7 +38,7 @@ runs:
         sudo apt-get install -y build-essential patchelf file pkg-config flex bison \
           libpcre2-dev zlib1g-dev libssl-dev libxml2-dev libcurl4-openssl-dev \
           libonig-dev libzip-dev libicu-dev libpq-dev libpng-dev libjpeg-dev libfreetype6-dev \
-          libgd-dev libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
+          libgd-dev libcrypt-dev libyaml-dev libffi-dev libreadline-dev libsqlite3-dev libxslt1-dev \
           libevent-dev libargon2-dev libnghttp2-dev libgmp-dev \
           libapr1-dev libaprutil1-dev
         if [ "$IN_EOL" = "true" ]; then
@@ -53,6 +53,35 @@ runs:
         fi
       env:
         IN_EOL: ${{ inputs.eol }}
+
+    - name: 生成 EOL 兼容脚本（icu-config）
+      if: ${{ inputs.eol == 'true' || inputs.eol == true }}
+      shell: bash
+      run: |
+        # PHP 5.6–7.3 的 intl configure 仍调用 icu-config；Ubuntu 22+ 与新版 Homebrew ICU 只提供 pkg-config
+        mkdir -p "${RUNNER_TEMP:-/tmp}/eol-bin"
+        cat > "${RUNNER_TEMP:-/tmp}/eol-bin/icu-config" <<'EOF'
+        #!/bin/sh
+        prefix=0; version=0; cflags=0; libs=0
+        for arg in "$@"; do
+          case "$arg" in
+            --prefix) prefix=1 ;;
+            --version) version=1 ;;
+            --cppflags|--cppflags-searchpath) cflags=1 ;;
+            --ldflags|--ldflags-icuio) libs=1 ;;
+          esac
+        done
+        if [ "$prefix" = 1 ]; then pkg-config --variable=prefix icu-i18n; fi
+        if [ "$version" = 1 ]; then pkg-config --modversion icu-i18n; fi
+        if [ "$cflags" = 1 ]; then
+          flags="$(pkg-config --cflags icu-i18n)"
+          [ -n "$flags" ] || flags="-I$(pkg-config --variable=includedir icu-i18n)"
+          printf '%s\n' "$flags"
+        fi
+        if [ "$libs" = 1 ]; then pkg-config --libs icu-i18n icu-io; fi
+        EOF
+        chmod 0755 "${RUNNER_TEMP:-/tmp}/eol-bin/icu-config"
+        echo "${RUNNER_TEMP:-/tmp}/eol-bin" >> "$GITHUB_PATH"
 
     - name: 准备 EOL 旧依赖（OpenSSL / PCRE1）
       if: ${{ inputs.eol == 'true' || inputs.eol == true }}
