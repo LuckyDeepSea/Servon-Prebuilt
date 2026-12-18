@@ -134,6 +134,9 @@ args = [
   "?if:ver>=7.4&&ver<8.0:--with-external-gd",
   # macOS 的 iconv 在 libSystem 里，configure 探测不到；brew 的 libiconv 存在时才加这个参数
   "?if:iconv_prefix:--with-iconv={iconv_prefix}",
+  # macOS SDK <resolv.h> 把 dn_expand/dn_skipname/res_init 宏映射到 libresolv 的 res_9_*，
+  # 但 configure 的符号探测在 libSystem 找到旧名而不会加 -lresolv；显式注入 LIBS（最终并入 EXTRA_LIBS）
+  "?if:macos:LIBS=-lresolv",
 ]
 # external libgd 需要翻转常量宏（部分 libgd 头文件未导出 GD_FLIP_*）；bundled libgd 兼容；
 # ICU 68+ 默认不再导出 TRUE/FALSE，且旧 PHP 依赖 ICU 类注入全局命名空间（{platform_cflags} 含 U_USING_ICU_NAMESPACE=1）

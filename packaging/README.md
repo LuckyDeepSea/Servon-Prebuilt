@@ -103,6 +103,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   aarch64 GCC 下把 `Zend/zend_multiply.h` 的 `"X"` 内联汇编约束改为 `"=&r"`/`"r"`（避免把向量寄存器传给 `mul`/`smulh`，同 PHP 7.x），
   且 external libgd 的 XPM 只保留 bundled GD 的 `X11/xpm.h` 与 `XpmLibraryVersion()` 查询（同 PHP 7.4，external libgd 不保证链接 libXpm）；
   macOS 上 PHP <8.2 的旧 bundled PCRE/PCRE2 sljit 补 `<libkern/OSCacheControl.h>` 声明 `sys_icache_invalidate`（Clang 16+ 拒绝隐式声明）；
+  PHP 全版本在 macOS configure 额外传 `LIBS=-lresolv`（SDK `<resolv.h>` 把 `dn_expand`/`dn_skipname`/`res_init` 宏映射到 libresolv 的 `res_9_*`，configure 符号探测在 libSystem 找到旧名而不会自动加 `-lresolv`）；
   占位符展开（`common.mjs::expandVars`）只替换已知变量并原样保留未知 `{...}`/shell `${...}`/C 花括号，与 Servon 端
   `expand_with` 一致；`config.log` 摘要仅对本次 configure 更新且处于最后一个失败检查块内提取
   `Undefined symbols` / `AC_TRY_RUN` 失败（`program exited with status`）附近的运行时错误原文；
@@ -357,6 +358,7 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 ## 已验证
 
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
+- ⚠️ CI run `50359442031`（`44e6a90`）复核：PHP 7.4.33 macOS arm64 编译通过但链接缺 `res_9_dn_expand`/`res_9_dn_skipname`/`res_9_init`/`res_9_search`，已在 PHP 清单 macOS configure 参数注入 `LIBS=-lresolv`（本地验证 SDK `<resolv.h>` 无 `-lresolv` 复现同错误、加上通过，PHP configure 将其并入 `EXTRA_LIBS`；审计 #14；复验结果以 GitHub Actions 为准）；同期 nginx 1.27.5 macOS 构建本身成功，仅 artifact 上传瞬时 ENOTFOUND。
 - ⚠️ CI run `50351732948`（`42a1b26`）复核：Apache EOL Linux 四版本全部成功；PHP 5.6 Linux 的 `ext/libxml/libxml.c` 因 `ZEND_ATTRIBUTE_UNUSED` 在 PHP 5 未定义而编译失败，已改为直接去掉该属性（libxml2 2.9 SDK / 2.15.4 头文件本地语法编译通过，审计 #13；复验结果以 GitHub Actions 为准）。
 - ⚠️ CI run `50336962616`（`00bb1e3`）失败修复（审计 #12）：Apache 2.3 PCRE 兼容与 `PROGRAM_LDADD` 链接顺序、macOS Apache 用 `?if:macos` 传 `--with-z=/usr` 避免 Xcode SDK 旧 APR stub 抢先链接、PHP 5.6 ARM64 `zend_multiply.h` 约束 / external libgd XPM 查询 / bundled sljit 声明 / libxml2 2.12+ 适配；本地已验证补丁步骤与 Apache 2.2.34/2.3.8 构建链接；复验状态以 GitHub Actions 为准，完整历史见应用仓库 `docs/audit/history.md`；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
