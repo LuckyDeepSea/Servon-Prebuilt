@@ -1,41 +1,69 @@
-name: 恢复 Homebrew 缓存
-description: 按架构与分支恢复 / 写回 brew 缓存（预热 job 与构建 job 共用）
+name: 恢复/保存 Homebrew 缓存
+description: 恢复最新 brew 缓存，或在公式状态变化时保存新快照（稳定前缀 + 公式状态指纹 key，预热与构建 job 共用）
 
 inputs:
   variant:
-    description: 缓存分支（maintained / eol）；不同 runner 镜像不能共用同一份 brew 缓存
+    description: 缓存分支（maintained / eol）；不同公式集合的 runner 镜像不能共用同一份 brew 缓存
     required: false
     default: maintained
+  mode:
+    description: restore（默认，恢复最新缓存并输出 matched-key）或 save（公式状态变化时保存新 key）
+    required: false
+    default: restore
+  matched-key:
+    description: save 模式下传入 restore 阶段命中的缓存 key（空=没有可复用的旧缓存）
+    required: false
+    default: ''
+
+outputs:
+  matched-key:
+    description: restore 阶段命中的缓存 key（无则为空）
+    value: ${{ steps.restore_arm.outputs.cache-matched-key || steps.restore_x64.outputs.cache-matched-key }}
 
 runs:
   using: composite
   steps:
-    # path 必须是**静态值**：复合 action 的 post 阶段访问不到 `steps.<id>.outputs`，
-    # 动态路径会让保存步骤报 "Input required and not supplied: path" 并静默不写缓存
-    # （表现为 job 成功、但后续 job 全部 Cache not found）。
-    #
-    # key 带 run_id：每次运行存一份新缓存，预热 job 的升级结果能写回并被后续 job / 下一轮继承。
-    # restore-keys 前缀匹配会拿到最新那份；7 天未访问自动清理，仓库上限 10GB。
+    # 缓存 key 契约（restore 与 save 共用，改动必须同步）：
+    #   prefix   = brew-<runner.os>-<runner.arch>-<variant>-<macOS 主版本>
+    #   save key = <prefix>-<公式状态哈希>
+    # - 固定前缀便于 restore-keys 取最新；状态哈希（brew list --versions 排序后的 sha256）只在公式状态变化时改变；
+    # - 预热 job 安装校验后进入 save 模式：restore 命中的 key 与当前状态 key 相同则不写，不同（公式变化/首次/旧 key）才保存；
+    #   同一公式状态只写一次，不再每次 run 产生完整新快照（旧 key 7 天未访问或 10GB LRU 自动清理）；
+    # - save 用 actions/cache/save 显式保存，不依赖 actions/cache 的 post 阶段（自动 post 无法按条件保存，且同 key 不可覆盖）；
+    # - macOS 主版本进入前缀：避免 macOS 15/26 等不同 runner 镜像的 brew 前缀 / bottle ABI 混用；
+    # - path 必须是**静态值**：restore 与 save 都要求固定路径（composite action 无法动态拼 path 输入）；
+    #   此前 post 阶段访问不到 `steps.<id>.outputs` 会让保存静默不写（job 成功、后续 job Cache not found）。
     #
     # 不缓存 `~/Library/Caches/Homebrew`（下载的源码包）：Intel 上 Cellar 本身已有数 GB，
     # 再加上下载缓存会逼近 10GB 上限导致写不进去；下载只影响升级速度，不影响构建。
     #
-    # 两个 step 的 key / restore-keys 必须保持一致：path 只能是静态值（见上），
-    # 所以只能按架构各写一份，无法抽成公共片段。
+    # 两个架构的 key 前缀 / restore-keys / path 必须保持一致（path 只能是静态值，只能各写一份）。
+
+    - name: 生成缓存 key 前缀
+      id: prefix
+      shell: bash
+      env:
+        PREFIX_BASE: brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}
+      run: |
+        set -euo pipefail
+        os_major="$(sw_vers -productVersion | cut -d. -f1)"
+        echo "prefix=${PREFIX_BASE}-${os_major}" >> "$GITHUB_OUTPUT"
 
     - name: 恢复缓存（Apple Silicon）
-      if: runner.arch == 'ARM64'
-      uses: actions/cache@v6
+      id: restore_arm
+      if: inputs.mode != 'save' && runner.arch == 'ARM64'
+      uses: actions/cache/restore@v6
       with:
         # /opt/homebrew 是 brew 独占目录，整目录缓存即可
         path: /opt/homebrew
-        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}-${{ github.run_id }}
-        restore-keys: |
-          brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}-
+        # 主 key 仅作占位（不会作为保存 key）；restore-keys 前缀匹配取最新一份状态快照
+        key: ${{ steps.prefix.outputs.prefix }}
+        restore-keys: ${{ steps.prefix.outputs.prefix }}-
 
     - name: 恢复缓存（Intel）
-      if: runner.arch == 'X64'
-      uses: actions/cache@v6
+      id: restore_x64
+      if: inputs.mode != 'save' && runner.arch == 'X64'
+      uses: actions/cache/restore@v6
       with:
         # Intel 的 brew 前缀是 /usr/local，但那里**混着 runner 自带工具**（PowerShell、
         # git 等）以及非 brew 文件——整目录缓存会又大又冲突（恢复时 gtar 报 "File exists"），
@@ -70,6 +98,46 @@ runs:
           /usr/local/Cellar
           /usr/local/opt
           /usr/local/etc
-        key: brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}-${{ github.run_id }}
-        restore-keys: |
-          brew-${{ runner.os }}-${{ runner.arch }}-${{ inputs.variant }}-
+        key: ${{ steps.prefix.outputs.prefix }}
+        restore-keys: ${{ steps.prefix.outputs.prefix }}-
+
+    - name: 计算公式状态与缓存 key
+      id: state
+      if: inputs.mode == 'save'
+      shell: bash
+      env:
+        PREFIX: ${{ steps.prefix.outputs.prefix }}
+        MATCHED_KEY: ${{ inputs.matched-key }}
+      run: |
+        set -euo pipefail
+        # 关闭自动更新与提示，避免非确定性文本混入哈希；只统计已安装公式及版本
+        state="$(HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew list --versions | LC_ALL=C sort | shasum -a 256 | awk '{print $1}')"
+        key="${PREFIX}-${state}"
+        echo "key=${key}" >> "$GITHUB_OUTPUT"
+        if [ "$MATCHED_KEY" = "$key" ]; then
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+          echo "公式状态未变化，命中缓存 ${key}，跳过保存"
+        else
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "公式状态有变化或缓存 key 不同，保存新缓存 ${key}"
+        fi
+
+    - name: 保存缓存（Apple Silicon）
+      if: inputs.mode == 'save' && steps.state.outputs.changed == 'true' && runner.arch == 'ARM64'
+      uses: actions/cache/save@v6
+      # 缓存保存失败（配额/网络瞬时）不应让预热与后续构建失败；旧快照仍可复用
+      continue-on-error: true
+      with:
+        path: /opt/homebrew
+        key: ${{ steps.state.outputs.key }}
+
+    - name: 保存缓存（Intel）
+      if: inputs.mode == 'save' && steps.state.outputs.changed == 'true' && runner.arch == 'X64'
+      uses: actions/cache/save@v6
+      continue-on-error: true
+      with:
+        path: |
+          /usr/local/Cellar
+          /usr/local/opt
+          /usr/local/etc
+        key: ${{ steps.state.outputs.key }}

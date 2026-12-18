@@ -1,5 +1,5 @@
 name: 预热 Homebrew
-description: 恢复缓存并安装本轮需要的全部 brew 公式（结束时由 actions/cache 自动写回）
+description: 恢复缓存并安装本轮需要的全部 brew 公式（公式状态变化时保存新快照）
 
 inputs:
   targets:
@@ -19,6 +19,7 @@ runs:
       run: npm ci
 
     - name: 恢复 Homebrew 缓存
+      id: cache
       uses: ./.github/actions/brew-cache
       with:
         variant: ${{ inputs.variant }}
@@ -37,3 +38,10 @@ runs:
       uses: ./.github/actions/brew-formulas
       with:
         formulas: ${{ steps.deps.outputs.formulas }}
+
+    - name: 保存 Homebrew 缓存（仅公式状态变化时）
+      uses: ./.github/actions/brew-cache
+      with:
+        mode: save
+        variant: ${{ inputs.variant }}
+        matched-key: ${{ steps.cache.outputs.matched-key }}

@@ -337,15 +337,20 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 ```
 
 **预热按架构拆开**：arm64 预热完就能开始构建，不用等 Intel 那几十分钟。
-预热 job 会装本轮所有「服务@版本」需要的公式并集，结束时由 `actions/cache` 自动写回。
+预热 job 会装本轮所有「服务@版本」需要的公式并集，只在公式状态变化时保存新缓存快照。
 
 - **runner**：macOS `macos-26-intel`（x64）/ `macos-26`（arm64）；Linux `ubuntu-latest` / `ubuntu-26.04-arm`。
   Windows 平台都是官方预编译（`skip_build`）或清单未声明，**不会排构建 job**。
 - **串行保护**：`concurrency: { group: prebuilt, cancel-in-progress: false }`——并发 run 会重复构建并互相覆盖索引。
 - **依赖推导**：`deps.mjs` 按清单的 `requires_libs` / `requires` / `probe_prefixes` 推出每个服务需要的 brew 公式
   （redis 1 个；PHP 8.x 10 个、PHP 5.6/7.4 额外需要 `gd` 共 11 个），不再全量装 21 个。
-- **Homebrew 缓存**：key 带 `variant`（`maintained` / `eol`，隔离不同 runner 镜像）与 `github.run_id`，预热 job 的升级结果能写回并被后续 job / 下一轮继承；
-  `restore-keys` 前缀匹配拿最新那份，7 天未访问自动清理，仓库上限 10GB。
+- **Homebrew 缓存**：key 形如 `brew-<runner.os>-<runner.arch>-<variant>-<macOS 主版本>-<公式状态哈希>`；
+  `variant`（`maintained` / `eol`）隔离公式集合，macOS 主版本隔离不同 runner 镜像的 brew 前缀 / bottle ABI。
+  恢复用 `actions/cache/restore`（主 key 仅占位，`restore-keys` 前缀匹配取最新一份），预热与构建 job 共用；
+  预热 job 安装校验公式后对 `brew list --versions` 排序结果取 sha256 作为当前公式状态：
+  与 restore 命中的 key 相同（公式未变化）则跳过保存；不同（新增/升级公式、首次无缓存或旧 key）才用
+  `actions/cache/save` 保存新 key（保存失败不阻断构建，旧快照仍可复用）。
+  同一公式状态只写一次，不再每次 run 产生完整新快照；旧 key 不再被前缀选中，7 天未访问自动清理，仓库上限 10GB（LRU 淘汰）。
   Intel 上 `brew --prefix` 是 `/usr/local`，但那里**混着 runner 自带工具**，所以只缓存 brew 独占的
   `Cellar` / `opt` / `etc`：`etc` 必须留（`ca-certificates` 的证书包、`openssl` 的配置由
   post_install 写在这里，缺了 TLS 校验失败）；`bin` / `lib` / `include` 等几乎都是指向 Cellar 的
@@ -361,7 +366,8 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 - ⚠️ CI run `50359442031`（`44e6a90`）复核：PHP 7.4.33 macOS arm64 编译通过但链接缺 `res_9_dn_expand`/`res_9_dn_skipname`/`res_9_init`/`res_9_search`，已在 PHP 清单 macOS configure 参数注入 `LIBS=-lresolv`（本地验证 SDK `<resolv.h>` 无 `-lresolv` 复现同错误、加上通过，PHP configure 将其并入 `EXTRA_LIBS`；审计 #14；复验结果以 GitHub Actions 为准）；同期 nginx 1.27.5 macOS 构建本身成功，仅 artifact 上传瞬时 ENOTFOUND。
 - ⚠️ CI run `50351732948`（`42a1b26`）复核：Apache EOL Linux 四版本全部成功；PHP 5.6 Linux 的 `ext/libxml/libxml.c` 因 `ZEND_ATTRIBUTE_UNUSED` 在 PHP 5 未定义而编译失败，已改为直接去掉该属性（libxml2 2.9 SDK / 2.15.4 头文件本地语法编译通过，审计 #13；复验结果以 GitHub Actions 为准）。
 - ⚠️ CI run `50336962616`（`00bb1e3`）失败修复（审计 #12）：Apache 2.3 PCRE 兼容与 `PROGRAM_LDADD` 链接顺序、macOS Apache 用 `?if:macos` 传 `--with-z=/usr` 避免 Xcode SDK 旧 APR stub 抢先链接、PHP 5.6 ARM64 `zend_multiply.h` 约束 / external libgd XPM 查询 / bundled sljit 声明 / libxml2 2.12+ 适配；本地已验证补丁步骤与 Apache 2.2.34/2.3.8 构建链接；复验状态以 GitHub Actions 为准，完整历史见应用仓库 `docs/audit/history.md`；
-- ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错。
+- ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错；
+- ✅ Homebrew 缓存已收敛为稳定前缀 + 公式状态指纹 key、条件保存（`actions/cache/restore` + `actions/cache/save`）：本地验证 `brew list --versions` 排序哈希稳定、命中同 key 跳过保存、旧 key/无缓存/状态变化才保存；`yaml` 解析与 action 内嵌 shell `bash -n` 通过。
 
 ## 注意
 
