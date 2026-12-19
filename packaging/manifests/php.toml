@@ -205,35 +205,46 @@ cwd = "{src}"
 timeout_secs = 120
 
 [[build.steps]]
-label = "适配旧版 PHP 源码（PHP 5 / 7.4：libxml2 与 PHP 5 工具链）"
-# 共用（PHP 5 / 7.4）：
+label = "适配旧版 PHP 源码（PHP 5.x / 7.x / 8.0：libxml2 与旧工具链）"
+# 共用（PHP 5.x / 7.x / 8.0）：
 # - libxml2 2.12 起错误回调与 xmlGetLastError 改为 const xmlError，2.15 头文件不再定义 ATTRIBUTE_UNUSED
-#   （PHP 5 也没有 ZEND_ATTRIBUTE_UNUSED，直接去掉属性）；PHP 5.6 与 7.4 的 ext/libxml 仍是同一套旧接口
-# - libxml2 2.9.8 起 xmlHashScanner 的 name 参数为 const xmlChar *；PHP 7.4 已按 LIBXML_VERSION >= 20908 条件化，
-#   PHP 5.6 仍是无条件旧签名（Clang 16+ 视为错误）
+#   （PHP 5 也没有 ZEND_ATTRIBUTE_UNUSED，直接去掉属性）；PHP 5.x / 7.x / 8.0 仍是同一套旧接口
+# - libxml2 2.9.8 起 xmlHashScanner 的 name 参数为 const xmlChar *；PHP 7.1+ 已按 LIBXML_VERSION >= 20908
+#   条件化，PHP 5.6 / 7.0 仍是无条件旧签名（Clang 16+ 视为错误）
+# PHP < 7.4 专属（external libgd）：
+# - X11/xpm.h 与 XpmLibraryVersion 只应在 bundled GD 编译/调用；external libgd 不保证提供这些头文件/符号
+# - external libgd 下 gd_compat.c 的 JPEG_LIB_VERSION 不能强依赖 jpeglib.h（配方未随 gd 前缀提供该头文件）
 # PHP 5 专属：
 # - zlib 模块入口直接赋型参不匹配的全局构造函数；Clang 16+ 默认视为错误，改用 Zend 自带 ZEND_GINIT 转换宏
 # - aarch64 GCC 会把 "X" 约束分配到浮点/向量寄存器，生成非法的 mul xN,vN,vN；与 PHP 7.x 一致改用 "=&r"/"r"
-# - external libgd 不保证链接 libXpm：X11/xpm.h 与 XpmLibraryVersion 查询只属于 bundled GD（同 PHP 7.4）
 program = "sh"
 args = ["-c", '''
+set -e
 case "{version}" in
-  5.*|7.4.*) ;;
+  5.*|7.*|8.0.*) ;;
   *) exit 0 ;;
 esac
 is_php5=false
+is_legacy_gd=false
 case "{version}" in
   5.*)
     is_php5=true
+    is_legacy_gd=true
     sed -i.bak 's/ZEND_MODULE_GLOBALS_CTOR_N(zlib),/ZEND_GINIT(zlib),/' ext/zlib/zlib.c
     grep -Fq 'ZEND_GINIT(zlib),' ext/zlib/zlib.c
+    ;;
+  7.0.*|7.1.*|7.2.*|7.3.*)
+    is_legacy_gd=true
     ;;
 esac
 python3 - "{version}" <<'PY'
 import sys
 from pathlib import Path
 
-is_php5 = sys.argv[1].startswith("5.")
+version = sys.argv[1]
+parts = version.split(".")
+is_php5 = parts[0] == "5"
+is_legacy_gd = is_php5 or (parts[0] == "7" and int(parts[1]) < 4)
 
 def patch(path, old, new):
     file = Path(path)
@@ -242,7 +253,7 @@ def patch(path, old, new):
         raise SystemExit("补丁上下文未匹配：" + path)
     file.write_text(text.replace(old, new, 1))
 
-# libxml2 2.12+ 接口/头文件兼容（PHP 5.6 与 7.4 共用）
+# libxml2 2.12+ 接口/头文件兼容（PHP 5.x / 7.x / 8.0 共用）
 patch("ext/dom/document.c",
       "#include <libxml/SAX.h>\n",
       "#include <libxml/SAX.h>\n#include <libxml/xmlsave.h>\n")
@@ -255,18 +266,35 @@ patch("ext/libxml/libxml.c",
 patch("ext/libxml/libxml.c",
       "int compression ATTRIBUTE_UNUSED)",
       "int compression)")
-patch("ext/libxml/libxml.c",
-      "static int _php_libxml_free_error(xmlErrorPtr error)\n"
-      "{\n"
-      "\t/* This will free the libxml alloc'd memory */\n"
-      "\txmlResetError(error);\n"
-      "\treturn 1;\n"
-      "}",
-      "static void _php_libxml_free_error(void *ptr)\n"
-      "{\n"
-      "\t/* This will free the libxml alloc'd memory */\n"
-      "\txmlResetError((xmlErrorPtr) ptr);\n"
-      "}")
+# PHP 8.0 已上游修正 free_error 签名/析构转换，PHP 5.x-7.x 仍需替换（存在才改）
+libxml_file = Path("ext/libxml/libxml.c")
+libxml_text = libxml_file.read_text()
+free_error_old = (
+    "static int _php_libxml_free_error(xmlErrorPtr error)\n"
+    "{\n"
+    "\t/* This will free the libxml alloc'd memory */\n"
+    "\txmlResetError(error);\n"
+    "\treturn 1;\n"
+    "}"
+)
+free_error_new = (
+    "static void _php_libxml_free_error(void *ptr)\n"
+    "{\n"
+    "\t/* This will free the libxml alloc'd memory */\n"
+    "\txmlResetError((xmlErrorPtr) ptr);\n"
+    "}"
+)
+if free_error_old in libxml_text:
+    libxml_text = libxml_text.replace(free_error_old, free_error_new, 1)
+if "static int _php_libxml_free_error(xmlErrorPtr error)" in libxml_text:
+    raise SystemExit("补丁未生效：ext/libxml/libxml.c free_error")
+if "(llist_dtor_func_t) _php_libxml_free_error" in libxml_text:
+    libxml_text = libxml_text.replace(
+        "(llist_dtor_func_t) _php_libxml_free_error",
+        "_php_libxml_free_error",
+        1,
+    )
+libxml_file.write_text(libxml_text)
 patch("ext/libxml/libxml.c",
       "static void _php_list_set_error_structure(xmlErrorPtr error, const char *msg)\n",
       "#if LIBXML_VERSION >= 21200\n"
@@ -281,16 +309,27 @@ patch("ext/libxml/libxml.c",
       "#else\n"
       "PHP_LIBXML_API void php_libxml_structured_error_handler(void *userData, xmlErrorPtr error)\n"
       "#endif\n")
-patch("ext/libxml/libxml.c",
-      "(llist_dtor_func_t) _php_libxml_free_error",
-      "_php_libxml_free_error")
-patch("ext/libxml/libxml.c",
-      "xmlErrorPtr error;\n"
-      "\n"
-      "\terror = xmlGetLastError();",
-      "const xmlError *error;\n"
-      "\n"
-      "\terror = xmlGetLastError();")
+# libxml_get_last_error 的声明上下文：PHP 5.x-7.4 无参数解析调用，8.0 多了 ZEND_PARSE_PARAMETERS_NONE
+libxml_file = Path("ext/libxml/libxml.c")
+libxml_text = libxml_file.read_text()
+last_error_patched = False
+for old_last_error, new_last_error in (
+    (
+        "xmlErrorPtr error;\n\n\terror = xmlGetLastError();",
+        "const xmlError *error;\n\n\terror = xmlGetLastError();",
+    ),
+    (
+        "xmlErrorPtr error;\n\n\tZEND_PARSE_PARAMETERS_NONE();\n\n\terror = xmlGetLastError();",
+        "const xmlError *error;\n\n\tZEND_PARSE_PARAMETERS_NONE();\n\n\terror = xmlGetLastError();",
+    ),
+):
+    if old_last_error in libxml_text:
+        libxml_text = libxml_text.replace(old_last_error, new_last_error, 1)
+        last_error_patched = True
+        break
+if not last_error_patched:
+    raise SystemExit("补丁上下文未匹配：ext/libxml/libxml.c xmlGetLastError")
+libxml_file.write_text(libxml_text)
 
 dom_iterators = Path("ext/dom/dom_iterators.c")
 dom_text = dom_iterators.read_text()
@@ -307,6 +346,23 @@ if "LIBXML_VERSION >= 20908" not in dom_text:
         "#endif\n",
         1))
 
+if is_legacy_gd:
+    # external libgd 不保证链接 libXpm：X11/xpm.h 与 XpmLibraryVersion 查询只属于 bundled GD
+    patch("ext/gd/gd.c",
+          "#ifdef HAVE_GD_XPM\n# include <X11/xpm.h>\n#endif",
+          "#if defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)\n# include <X11/xpm.h>\n#endif")
+    patch("ext/gd/gd.c",
+          "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif",
+          "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n#if defined(HAVE_GD_BUNDLED)\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif\n#endif")
+    # external libgd 下不强依赖 jpeglib.h：无 bundled 头文件时给版本查询常量兜底
+    patch("ext/gd/gd_compat.c",
+          "#ifdef HAVE_GD_JPG\n# include <jpeglib.h>\n#endif",
+          "#if defined(HAVE_GD_JPG) && defined(HAVE_GD_BUNDLED)\n"
+          "# include <jpeglib.h>\n"
+          "#elif defined(HAVE_GD_JPG)\n"
+          "# define JPEG_LIB_VERSION 0\n"
+          "#endif")
+
 if is_php5:
     # PHP 5.6 bundled libmagic 的 PHP 专用 file_replace 缺返回类型（C89 默认 int，Clang 16+ 报错）；同 PHP 7.4 补 protected int
     patch("ext/fileinfo/libmagic/funcs.c",
@@ -318,16 +374,13 @@ if is_php5:
     patch("Zend/zend_multiply.h",
           ': "X"(a), "X"(b));',
           ': "r"(a), "r"(b));')
-    patch("ext/gd/gd.c",
-          "#ifdef HAVE_GD_XPM\n# include <X11/xpm.h>\n#endif",
-          "#if defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)\n# include <X11/xpm.h>\n#endif")
-    patch("ext/gd/gd.c",
-          "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif",
-          "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n#if defined(HAVE_GD_BUNDLED)\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif\n#endif")
 PY
 if [ "$is_php5" = true ]; then
   grep -Fq '"=&r"(__tmpvar)' Zend/zend_multiply.h
+fi
+if [ "$is_legacy_gd" = true ]; then
   grep -Fq 'defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)' ext/gd/gd.c
+  grep -Fq 'defined(HAVE_GD_JPG) && defined(HAVE_GD_BUNDLED)' ext/gd/gd_compat.c
 fi
 ''']
 cwd = "{src}"

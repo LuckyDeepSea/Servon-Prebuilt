@@ -98,11 +98,12 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   PHP <8.1 在 configure 后按 ICU 版本处理旧 intl：ICU >=70 同步 PHP <7.4 的 `BreakIterator::operator==` 返回类型（`UBool` → `bool`），
   ICU >=74 向 Makefile `CXXFLAGS_CLEAN` 追加 `-std=gnu++17`（PHP 7.4 的 intl 配置强制 `-std=c++11`，5.6 默认标准过旧）；
   PHP <8.0 统一改用 external libgd（`--with-gd={gd_prefix}` / `--with-external-gd`，避开旧 `PHP_TEST_BUILD` 的
-  `AC_RUN_IFELSE` 在 macOS arm64 上失败），PHP 5 与 7.4 在 configure 后共用 libxml2 2.12+ 的 const 回调/错误结构、
+  `AC_RUN_IFELSE` 在 macOS arm64 上失败），PHP 5.x / 7.x / 8.0 在 configure 后共用 libxml2 2.12+ 的 const 回调/错误结构、
   头文件并去掉 `ATTRIBUTE_UNUSED`（PHP 5 没有 `ZEND_ATTRIBUTE_UNUSED`）；PHP 5 为 zlib 模块入口改用 Zend `ZEND_GINIT` 转换宏（Clang 16+ 默认报错），
   aarch64 GCC 下把 `Zend/zend_multiply.h` 的 `"X"` 内联汇编约束改为 `"=&r"`/`"r"`（避免把向量寄存器传给 `mul`/`smulh`，同 PHP 7.x），
-  且 external libgd 的 XPM 只保留 bundled GD 的 `X11/xpm.h` 与 `XpmLibraryVersion()` 查询（同 PHP 7.4，external libgd 不保证链接 libXpm）；
-  PHP 5.6 的 `ext/dom/dom_iterators.c` 按 `LIBXML_VERSION >= 20908` 给 `itemHashScanner` 的 `xmlChar *name` 补 `const` 分支（libxml2 2.9.8+ 的 `xmlHashScanner` 要求 `const xmlChar *`，同 PHP 7.4）；
+  且 PHP <7.4（5.x / 7.0–7.3）external libgd 的 XPM 只保留 bundled GD 的 `X11/xpm.h` 与 `XpmLibraryVersion()` 查询（同 PHP 7.4，external libgd 不保证链接 libXpm），
+  gd_compat.c 在无 bundled `jpeglib.h` 时不强依赖该头文件（用 `JPEG_LIB_VERSION=0` 兜底版本展示）；PHP 7.0–7.3 的 gd.c/gd_compat.c 同 PHP 5 一起套用这些补丁；
+  PHP 5.6 / 7.0 的 `ext/dom/dom_iterators.c` 按 `LIBXML_VERSION >= 20908` 给 `itemHashScanner` 的 `xmlChar *name` 补 `const` 分支（libxml2 2.9.8+ 的 `xmlHashScanner` 要求 `const xmlChar *`，同 PHP 7.4）；
   PHP 5.6 bundled libmagic 的 `ext/fileinfo/libmagic/funcs.c` 中 PHP 专用 `file_replace()` 缺返回类型（Clang 16+ 禁止隐式 int），与 PHP 7.4 一致补 `protected int`；
   PHP 7.3–7.4 / 8.0 的 `Zend/zend_string.c` x86_64/i386 内联汇编改用 GNU 数字本地标签并把 `delta` 改为 `uintptr_t`（Xcode 16 Clang 在 Mach-O 下合并非本地 `.LL` 符号会导致 PHP CLI 启动/生成 `phar.php` 段错误，MacPorts #70987 / php-src #16168）；
   macOS 上 PHP <8.2 的旧 bundled PCRE/PCRE2 sljit 补 `<libkern/OSCacheControl.h>` 声明 `sys_icache_invalidate`（Clang 16+ 拒绝隐式声明）；
