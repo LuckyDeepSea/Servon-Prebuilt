@@ -271,7 +271,7 @@ jobs:
           test -f plan.json || { echo "::error::plan.json 未生成"; exit 1; }
           echo "plan.json 条目数：$(node -e 'console.log(require("./plan.json").length)')" 
       - name: 上传产物
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/artifact-upload
         with:
           name: plan
           path: |
@@ -598,7 +598,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
       - name: 下载产物
-        uses: actions/download-artifact@v8
+        uses: ./.github/actions/artifact-download
         with:
           path: assets
           pattern: prebuilt-*

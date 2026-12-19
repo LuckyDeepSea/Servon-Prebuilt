@@ -1,0 +1,59 @@
+name: 上传产物（瞬时网络失败重试）
+description: 包装 actions/upload-artifact；DNS/连接瞬时错误（如 ENOTFOUND）时等待后重试，最多 3 次
+
+inputs:
+  name:
+    description: artifact 名称
+    required: true
+  path:
+    description: 要上传的文件/目录（静态值由调用方传入）
+    required: true
+  if-no-files-found:
+    description: 无文件时的行为（error / warn / ignore）
+    required: false
+    default: warn
+
+runs:
+  using: composite
+  steps:
+    # attempts 1/2 用 continue-on-error + outcome 判断，保留 job 成功状态给下一次尝试；
+    # 第 3 次失败才真正让 job 失败。overwrite 允许首轮半上传留下的同名 artifact 被替换。
+    - name: 上传产物（第 1 次）
+      id: upload_1
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        overwrite: true
+
+    - name: 等待后重试上传（第 2 次）
+      if: steps.upload_1.outcome == 'failure'
+      shell: bash
+      run: sleep 5
+
+    - name: 上传产物（第 2 次）
+      id: upload_2
+      if: steps.upload_1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        overwrite: true
+
+    - name: 等待后重试上传（第 3 次）
+      if: steps.upload_1.outcome == 'failure' && steps.upload_2.outcome == 'failure'
+      shell: bash
+      run: sleep 15
+
+    - name: 上传产物（第 3 次）
+      if: steps.upload_1.outcome == 'failure' && steps.upload_2.outcome == 'failure'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        overwrite: true

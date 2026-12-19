@@ -133,7 +133,7 @@ runs:
         fi
 
     - name: 获取规划文件（含模板变量与源码校验和）
-      uses: actions/download-artifact@v8
+      uses: ./.github/actions/artifact-download
       with:
         name: plan
         path: plan
@@ -165,7 +165,7 @@ runs:
           --base-url "$IN_BASE_URL"
 
     - name: 上传产物
-      uses: actions/upload-artifact@v7
+      uses: ./.github/actions/artifact-upload
       with:
         name: prebuilt-${{ inputs.service }}-${{ inputs.version }}-${{ inputs.target_os }}-${{ inputs.arch }}
         path: packaging/dist/*

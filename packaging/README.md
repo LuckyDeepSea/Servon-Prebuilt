@@ -102,6 +102,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   头文件并去掉 `ATTRIBUTE_UNUSED`（PHP 5 没有 `ZEND_ATTRIBUTE_UNUSED`）；PHP 5 为 zlib 模块入口改用 Zend `ZEND_GINIT` 转换宏（Clang 16+ 默认报错），
   aarch64 GCC 下把 `Zend/zend_multiply.h` 的 `"X"` 内联汇编约束改为 `"=&r"`/`"r"`（避免把向量寄存器传给 `mul`/`smulh`，同 PHP 7.x），
   且 external libgd 的 XPM 只保留 bundled GD 的 `X11/xpm.h` 与 `XpmLibraryVersion()` 查询（同 PHP 7.4，external libgd 不保证链接 libXpm）；
+  PHP 5.6 的 `ext/dom/dom_iterators.c` 按 `LIBXML_VERSION >= 20908` 给 `itemHashScanner` 的 `xmlChar *name` 补 `const` 分支（libxml2 2.9.8+ 的 `xmlHashScanner` 要求 `const xmlChar *`，同 PHP 7.4）；
   macOS 上 PHP <8.2 的旧 bundled PCRE/PCRE2 sljit 补 `<libkern/OSCacheControl.h>` 声明 `sys_icache_invalidate`（Clang 16+ 拒绝隐式声明）；
   PHP 全版本在 macOS configure 额外传 `LIBS=-lresolv`（SDK `<resolv.h>` 把 `dn_expand`/`dn_skipname`/`res_init` 宏映射到 libresolv 的 `res_9_*`，configure 符号探测在 libSystem 找到旧名而不会自动加 `-lresolv`）；
   占位符展开（`common.mjs::expandVars`）只替换已知变量并原样保留未知 `{...}`/shell `${...}`/C 花括号，与 Servon 端
@@ -342,6 +343,10 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 - **runner**：macOS `macos-26-intel`（x64）/ `macos-26`（arm64）；Linux `ubuntu-latest` / `ubuntu-26.04-arm`。
   Windows 平台都是官方预编译（`skip_build`）或清单未声明，**不会排构建 job**。
 - **串行保护**：`concurrency: { group: prebuilt, cancel-in-progress: false }`——并发 run 会重复构建并互相覆盖索引。
+- **artifact 传输重试**：`.github/actions/artifact-upload` / `artifact-download` 包装
+  `actions/upload-artifact@v7` / `actions/download-artifact@v8`：DNS / 连接瞬时失败（如 `ENOTFOUND`）
+  时等待重试（5s / 15s，最多 3 次）；上传使用 `overwrite: true` 覆盖失败残留，下载重试前清理目标相对路径的半成品；
+  plan 上传、构建 job 的 plan 下载/产物上传、publish job 的产物下载均走包装；补发 workflow 的 `gh run download` 同样 3 次重试。
 - **依赖推导**：`deps.mjs` 按清单的 `requires_libs` / `requires` / `probe_prefixes` 推出每个服务需要的 brew 公式
   （redis 1 个；PHP 8.x 10 个、PHP 5.6/7.4 额外需要 `gd` 共 11 个），不再全量装 21 个。
 - **Homebrew 缓存**：key 形如 `brew-<runner.os>-<runner.arch>-<variant>-<macOS 主版本>-<公式状态哈希>`；
@@ -363,7 +368,11 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 ## 已验证
 
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
-- ⚠️ CI run `50359442031`（`44e6a90`）复核：PHP 7.4.33 macOS arm64 编译通过但链接缺 `res_9_dn_expand`/`res_9_dn_skipname`/`res_9_init`/`res_9_search`，已在 PHP 清单 macOS configure 参数注入 `LIBS=-lresolv`（本地验证 SDK `<resolv.h>` 无 `-lresolv` 复现同错误、加上通过，PHP configure 将其并入 `EXTRA_LIBS`；审计 #14；复验结果以 GitHub Actions 为准）；同期 nginx 1.27.5 macOS 构建本身成功，仅 artifact 上传瞬时 ENOTFOUND。
+- ⚠️ CI run `50359442031`（`44e6a90`）全量复核（216 job：202 success / 8 failure / 6 cancelled）：
+  - 真代码失败：PHP 5.6 macOS x64/arm64 的 `ext/dom/dom_iterators.c` `xmlHashScanner` 回调缺 `const xmlChar *`（已按 `LIBXML_VERSION >= 20908` 与 PHP 7.4 对齐）；PHP 7.4 macOS x64/arm64 链接缺 `res_9_*`（已在后续提交 `8dcef77` 注入 `LIBS=-lresolv`）；
+  - 网络失败：`php 8.2.37 · macos-x64` 与 `EOL nginx 1.23.4 · macos-x64` 下载 plan artifact `Failed to ListArtifacts: ENOTFOUND`，`EOL nginx 1.27.5 · macos-arm64` 构建/打包成功但上传 artifact `ENOTFOUND`；已给所有 artifact 上传/下载加 3 次重试包装（本提交）；
+  - 另有 `php 8.5.14 · macos-x64` 失败但日志 blob 不可用、步骤信息为空（无法归因，按基础设施处理）；6 个 macOS arm64 job cancelled（runner 未接单）；
+  - 其余 202 job 全部成功（含 Apache 2.4.72/EOL Linux、PHP 8.1/8.4/8.6、nginx/redis/ruby 多数平台）。复验结果以 GitHub Actions 为准（审计 #16）。
 - ⚠️ CI run `50351732948`（`42a1b26`）复核：Apache EOL Linux 四版本全部成功；PHP 5.6 Linux 的 `ext/libxml/libxml.c` 因 `ZEND_ATTRIBUTE_UNUSED` 在 PHP 5 未定义而编译失败，已改为直接去掉该属性（libxml2 2.9 SDK / 2.15.4 头文件本地语法编译通过，审计 #13；复验结果以 GitHub Actions 为准）。
 - ⚠️ CI run `50336962616`（`00bb1e3`）失败修复（审计 #12）：Apache 2.3 PCRE 兼容与 `PROGRAM_LDADD` 链接顺序、macOS Apache 用 `?if:macos` 传 `--with-z=/usr` 避免 Xcode SDK 旧 APR stub 抢先链接、PHP 5.6 ARM64 `zend_multiply.h` 约束 / external libgd XPM 查询 / bundled sljit 声明 / libxml2 2.12+ 适配；本地已验证补丁步骤与 Apache 2.2.34/2.3.8 构建链接；复验状态以 GitHub Actions 为准，完整历史见应用仓库 `docs/audit/history.md`；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错；

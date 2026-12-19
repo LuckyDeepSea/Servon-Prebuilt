@@ -272,6 +272,23 @@ patch("ext/libxml/libxml.c",
       "const xmlError *error;\n"
       "\n"
       "\terror = xmlGetLastError();")
+
+# libxml2 2.9.8 起 xmlHashScanner 的 name 参数改为 const xmlChar *；PHP 7.4 已按
+# LIBXML_VERSION >= 20908 条件化，PHP 5.6 仍是无条件旧签名（Clang 16+ 视为错误）
+dom_iterators = Path("ext/dom/dom_iterators.c")
+dom_text = dom_iterators.read_text()
+if "LIBXML_VERSION >= 20908" not in dom_text:
+    old = "};\n\nstatic void itemHashScanner (void *payload, void *data, xmlChar *name) /* {{{ */\n"
+    if old not in dom_text:
+        raise SystemExit("补丁上下文未匹配：ext/dom/dom_iterators.c")
+    dom_iterators.write_text(dom_text.replace(
+        old,
+        "};\n\n#if LIBXML_VERSION >= 20908\n"
+        "static void itemHashScanner (void *payload, void *data, const xmlChar *name) /* {{{ */\n"
+        "#else\n"
+        "static void itemHashScanner (void *payload, void *data, xmlChar *name)\n"
+        "#endif\n",
+        1))
 PY
 ''']
 cwd = "{src}"

@@ -43,8 +43,19 @@ jobs:
           case "$IN_RUN_ID" in
             ''|*[!0-9]*) echo "::error::run_id 必须是数字"; exit 1 ;;
           esac
-          # 每个 artifact 一个目录，与 actions/download-artifact 的结构一致
-          gh run download "$IN_RUN_ID" -p 'prebuilt-*' -D assets
+          # 每个 artifact 一个目录，与 actions/download-artifact 的结构一致；
+          # 与 artifact-download 包装一致：DNS/连接瞬时错误时清理半成品并等待重试，最多 3 次
+          for attempt in 1 2 3; do
+            rm -rf assets
+            if gh run download "$IN_RUN_ID" -p 'prebuilt-*' -D assets; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::下载产物失败（已重试 3 次）"
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
           echo "下载到 $(find assets -name '*.tar.gz' | wc -l | tr -d ' ') 个产物"
 
       - name: 发布到 Release（合并索引 + 上传 + 校验）
