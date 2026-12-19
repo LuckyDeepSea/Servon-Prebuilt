@@ -4,8 +4,8 @@
  * 挑出「需要源码构建」且尚未产出包的服务 × 版本，输出 GitHub Actions 矩阵。
  *
  * 用法：
- *   node plan.mjs                       # 输出 JSON 矩阵到 stdout
- *   node plan.mjs --lines 2 --per-line 1  # 每个服务最近 2 条发行线 × 每线最新 1 个版本
+ *   node plan.mjs                       # 输出 JSON 矩阵到 stdout（使用内置最低发行线默认值）
+ *   node plan.mjs --min-versions "nginx=1.30" --min-versions-eol "php=5.6" --per-line 1
  *   node plan.mjs --services redis,php  # 只规划指定服务
  *   node plan.mjs --index dist/index.json   # 已有产物索引（避免重复构建）
  */
@@ -17,8 +17,6 @@ import { ROOT, compareVersions, compareVersionsDesc, expandVars, parseArgs, reso
 const args = parseArgs();
 
 const MANIFEST_DIR = resolveManifestDir(args);
-// 按「发行线（major.minor）」选择，而不是全局截断最近 N 个版本：
-// 否则同一发行线连续出补丁时会占满名额、其它仍在维护的发行线完全进不了构建矩阵。
 const positiveIntArg = (raw, fallback, name) => {
   if (raw === undefined) return fallback;
   if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw.trim())) {
@@ -27,8 +25,25 @@ const positiveIntArg = (raw, fallback, name) => {
   }
   return Number(raw.trim());
 };
-const lines = positiveIntArg(args.lines, 2, 'lines');
+if (args.lines !== undefined) {
+  console.error('  --lines 已移除，请改用 --min-versions / --min-versions-eol');
+  process.exit(1);
+}
 const perLine = positiveIntArg(args['per-line'], 1, 'per-line');
+// 各源码构建服务的默认最低发行线（维护中 / EOL 分开设置）：
+// - maintained/eol 均按 releaseLine 归一（见下），低于该发行线的版本不再构建；
+// - 默认值覆盖两轮 lines=10 流水线（run 50359442031 / 50509042533）发现并构建的最低版本，
+//   PHP 的 EOL 最低到 5.6 并补齐 EOL cycle 漏掉的 7.0–7.3 / 8.0；
+// - 可用 --min-versions / --min-versions-eol 按 service=版本 逐个覆盖。
+const DEFAULT_MIN_VERSIONS = {
+  apache: { maintained: '2.4', eol: '2.0' },
+  memcached: { maintained: '1.6', eol: '1.2' },
+  nginx: { maintained: '1.30', eol: '1.22' },
+  php: { maintained: '8.2', eol: '5.6' },
+  postgresql: { maintained: '15', eol: '10' },
+  redis: { maintained: '7.2', eol: '7.0' },
+  ruby: { maintained: '3.3', eol: '2.4' },
+};
 // 默认两条分支都规划（维护中 + EOL）；--exclude-eol 只保留维护中版本（workflow include_eol=false）。
 const excludeEol = Boolean(args['exclude-eol']);
 // 清单只读取一次，后续服务过滤、规划与矩阵生成共用同一份解析结果
@@ -88,19 +103,68 @@ const releaseLine = (version) => {
   return `${parts[0] ?? ''}.${parts[1] ?? ''}`;
 };
 
+/** 解析 `service=最低发行线` 覆盖表（逗号或换行分隔；版本按 releaseLine 归一）。 */
+const parseMinVersionOverrides = (raw, argName) => {
+  const overrides = new Map();
+  if (raw === undefined) return overrides;
+  if (typeof raw !== 'string') {
+    console.error(`  --${argName} 需要 service=版本,... 字符串`);
+    process.exit(1);
+  }
+  for (const rawItem of raw.split(/[\n,]+/)) {
+    const item = rawItem.trim();
+    if (!item) continue;
+    const eq = item.indexOf('=');
+    const service = eq > 0 ? item.slice(0, eq).trim() : '';
+    const version = eq > 0 ? item.slice(eq + 1).trim() : '';
+    if (!service || !/^\d+(?:\.\d+)*$/.test(version)) {
+      console.error(`  --${argName} 项格式应为 service=版本（收到：${item}）`);
+      process.exit(1);
+    }
+    if (!manifests.get(service)?.build?.steps?.length) {
+      console.error(`  --${argName} 未知或非源码构建服务：${service}`);
+      process.exit(1);
+    }
+    if (overrides.has(service)) {
+      console.error(`  --${argName} 重复服务：${service}`);
+      process.exit(1);
+    }
+    overrides.set(service, version);
+  }
+  return overrides;
+};
+const maintainedMinOverrides = parseMinVersionOverrides(args['min-versions'], 'min-versions');
+const eolMinOverrides = parseMinVersionOverrides(args['min-versions-eol'], 'min-versions-eol');
+
 /**
- * 按发行线挑选：按版本降序遍历，最多取前 `lines` 条不同发行线，
- * 每条发行线最多取前 `perLine` 个版本。
+ * 把用户/默认的最低版本归一到该服务实际使用的发行线：
+ * - 3 段版本（1.30.0）→ `major.minor`；
+ * - 2 段且本服务存在 `major.minor` 发行线（PHP 5.6 / Nginx 1.30 / PostgreSQL 9.6）→ 保留 `major.minor`；
+ * - 2 段但本服务发行线是 `major`（PostgreSQL 10.23 / 10）→ 取 `major`。
  */
-const selectByReleaseLines = (entries) => {
+const deriveFloorLine = (rawVersion, entries) => {
+  const parts = String(rawVersion).split('.');
+  if (parts.length === 1) return parts[0];
+  const lines = new Set(entries.map((entry) => releaseLine(entry.version)));
+  const minorLine = parts.length === 2 ? rawVersion : `${parts[0]}.${parts[1]}`;
+  if (lines.has(minorLine)) return minorLine;
+  if (parts.length === 2 && lines.has(parts[0])) return parts[0];
+  return minorLine;
+};
+
+/**
+ * 按发行线挑选指定 track 的版本：跳过低于 `minLine` 的发行线，
+ * 每条发行线最多取前 `perLine` 个版本（entries 已按版本降序）。
+ */
+const selectTrackEntries = (entries, minLine, perLine) => {
   const buckets = new Map();
   const orderedLines = [];
   for (const entry of entries) {
     const line = releaseLine(entry.version);
+    if (compareVersions(line, minLine) < 0) continue;
     if (!buckets.has(line)) {
-      if (orderedLines.length >= lines) continue;
-      orderedLines.push(line);
       buckets.set(line, []);
+      orderedLines.push(line);
     }
     const bucket = buckets.get(line);
     if (bucket.length < perLine) bucket.push(entry);
@@ -350,6 +414,7 @@ const loadEolCycles = async (slug) => {
               : item.eol === true
                 ? EOL_TRUE_DATE
                 : null,
+          latest: typeof item.latest === 'string' && item.latest ? item.latest : null,
         }));
     }
   } catch (error) {
@@ -415,6 +480,7 @@ if (existsSync(indexPath) && !forceAll) {
 const matrix = [];
 const planEntries = [];
 const summary = [];
+const floorSummary = [];
 
 let plannedServices = 0;
 let discoveredServices = 0;
@@ -430,35 +496,74 @@ for (const manifest of manifests.values()) {
   }
   plannedServices += 1;
 
-  const entries = selectByReleaseLines(
-    (await discoverVersions(manifest.latest)).sort((a, b) =>
-      compareVersionsDesc(a.version, b.version),
-    ),
-  );
-  if (entries.length === 0) {
+  const floors = DEFAULT_MIN_VERSIONS[id];
+  if (!floors) {
+    throw new Error(`${id} 未配置最低发行线（DEFAULT_MIN_VERSIONS），请补充默认范围`);
+  }
+  const cycles = manifest.latest.eol_api
+    ? await loadEolCycles(manifest.latest.eol_api)
+    : [];
+  const discovered = await discoverVersions(manifest.latest);
+  if (discovered.length === 0) {
     console.error(`  ⚠ ${id} 未发现任何版本`);
     continue;
   }
-  await fillChecksums(manifest.latest, entries);
+  const merged = new Map(discovered.map((entry) => [entry.version, entry]));
+  // 与 Servon 端 discover 一致：生命周期数据里每个周期的最新版本也是候选，
+  // 避免主索引/GitHub Releases 只覆盖当前分支时漏掉已归档分支（如 PHP 7.0–7.3 / 8.0）
+  for (const cycle of cycles) {
+    if (
+      !cycle.latest ||
+      !/^\d+(?:\.\d+)*$/.test(cycle.latest) ||
+      merged.has(cycle.latest)
+    ) {
+      continue;
+    }
+    const entry = { version: cycle.latest, vars: {} };
+    applyVarsTemplate(manifest.latest, entry);
+    merged.set(entry.version, entry);
+  }
+  const entries = [...merged.values()].sort((a, b) =>
+    compareVersionsDesc(a.version, b.version),
+  );
+  const maintainedMin = deriveFloorLine(maintainedMinOverrides.get(id) ?? floors.maintained, entries);
+  const eolMin = deriveFloorLine(eolMinOverrides.get(id) ?? floors.eol, entries);
+  const newest = entries[0]?.version ?? '';
+  const eolFlags = entries.map((entry) => isEolVersion(entry.version, newest, cycles, today));
+  const maintainedEntries = selectTrackEntries(
+    entries.filter((_, index) => !eolFlags[index]),
+    maintainedMin,
+    perLine,
+  );
+  const eolEntries = excludeEol
+    ? []
+    : selectTrackEntries(
+        entries.filter((_, index) => eolFlags[index]),
+        eolMin,
+        perLine,
+      );
+  const selectedEntries = [...maintainedEntries, ...eolEntries];
+  discoveredServices += 1;
+  floorSummary.push(
+    `${id}: 维护>=${maintainedMin}${excludeEol ? '' : `，EOL>=${eolMin}`}`,
+  );
+  if (selectedEntries.length === 0) {
+    console.error(
+      `  ⚠ ${id} 发现 ${entries.length} 个版本但均低于最低发行线（维护>=${maintainedMin}${excludeEol ? '' : `，EOL>=${eolMin}`}）`,
+    );
+    summary.push(`${id}: 无满足最低发行线的版本`);
+    continue;
+  }
+  await fillChecksums(manifest.latest, selectedEntries);
   const requiresVersionSha = Object.values(manifest.platforms ?? {}).some((template) =>
     `${template.sha256 ?? ''}${template.checksum_url ?? ''}`.includes('{version_sha}'),
   );
   if (requiresVersionSha) {
-    const missing = entries.find((entry) => !entry.sha256);
+    const missing = selectedEntries.find((entry) => !entry.sha256);
     if (missing) {
       throw new Error(`${id} ${missing.version} 缺少源码校验和（清单平台模板引用 {version_sha}）`);
     }
   }
-  discoveredServices += 1;
-  const cycles = manifest.latest.eol_api
-    ? await loadEolCycles(manifest.latest.eol_api)
-    : [];
-  const newest = entries[0]?.version ?? '';
-  const eolFlags = entries.map((entry) => isEolVersion(entry.version, newest, cycles, today));
-  const maintainedEntries = entries.filter((_, index) => !eolFlags[index]);
-  const eolEntries = excludeEol
-    ? []
-    : entries.filter((_, index) => eolFlags[index]);
   const summaryPart = (label, list) =>
     list.length ? `${label} ${list.map((entry) => entry.version).join(', ')}` : '';
   summary.push(
@@ -496,6 +601,7 @@ if (plannedServices > 0 && discoveredServices === 0) {
   console.error('所有服务均未发现任何版本（上游不可用 / 限流 / 解析失败？）');
   process.exit(1);
 }
+console.error(`最低发行线（可被 --min-versions / --min-versions-eol 覆盖）：\n  ${floorSummary.join('\n  ')}`);
 console.error(`规划结果：\n  ${summary.join('\n  ')}`);
 console.error(`待构建：${matrix.length} 个（服务 × 版本）`);
 
