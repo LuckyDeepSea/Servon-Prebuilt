@@ -345,7 +345,8 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 - **串行保护**：`concurrency: { group: prebuilt, cancel-in-progress: false }`——并发 run 会重复构建并互相覆盖索引。
 - **artifact 传输重试**：`.github/actions/artifact-upload` / `artifact-download` 包装
   `actions/upload-artifact@v7` / `actions/download-artifact@v8`：DNS / 连接瞬时失败（如 `ENOTFOUND`）
-  时等待重试（5s / 15s，最多 3 次）；上传使用 `overwrite: true` 覆盖失败残留，下载重试前清理目标相对路径的半成品；
+  时等待重试（5s / 15s，最多 3 次）；上传 `overwrite: true` 会先删除同名旧/残留 artifact 再上传全新完整压缩包
+  （官方 v4+ artifact 不可变、finalize 带大小与 SHA-256，不是断点续传、不拼接半包）；下载重试前清理目标相对路径的半成品；
   plan 上传、构建 job 的 plan 下载/产物上传、publish job 的产物下载均走包装；补发 workflow 的 `gh run download` 同样 3 次重试。
 - **依赖推导**：`deps.mjs` 按清单的 `requires_libs` / `requires` / `probe_prefixes` 推出每个服务需要的 brew 公式
   （redis 1 个；PHP 8.x 10 个、PHP 5.6/7.4 额外需要 `gd` 共 11 个），不再全量装 21 个。

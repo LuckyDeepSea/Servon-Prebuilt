@@ -54,7 +54,8 @@ jobs:
               echo "::error::下载产物失败（已重试 3 次）"
               exit 1
             fi
-            sleep $((attempt * 5))
+            # 与 artifact-download 包装一致：第 1、2 次失败后分别等待 5s / 15s
+            if [ "$attempt" = 1 ]; then sleep 5; else sleep 15; fi
           done
           echo "下载到 $(find assets -name '*.tar.gz' | wc -l | tr -d ' ') 个产物"
 

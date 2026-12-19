@@ -205,17 +205,35 @@ cwd = "{src}"
 timeout_secs = 120
 
 [[build.steps]]
-label = "适配 libxml2 2.12+（PHP 5 / 7.4）"
-# libxml2 2.12 起错误回调与 xmlGetLastError 改为 const xmlError，2.15 头文件不再定义 ATTRIBUTE_UNUSED
-# （PHP 5 也没有 ZEND_ATTRIBUTE_UNUSED，直接去掉属性）；PHP 5.6 与 7.4 的 ext/libxml 仍是同一套旧接口
+label = "适配旧版 PHP 源码（PHP 5 / 7.4：libxml2 与 PHP 5 工具链）"
+# 共用（PHP 5 / 7.4）：
+# - libxml2 2.12 起错误回调与 xmlGetLastError 改为 const xmlError，2.15 头文件不再定义 ATTRIBUTE_UNUSED
+#   （PHP 5 也没有 ZEND_ATTRIBUTE_UNUSED，直接去掉属性）；PHP 5.6 与 7.4 的 ext/libxml 仍是同一套旧接口
+# - libxml2 2.9.8 起 xmlHashScanner 的 name 参数为 const xmlChar *；PHP 7.4 已按 LIBXML_VERSION >= 20908 条件化，
+#   PHP 5.6 仍是无条件旧签名（Clang 16+ 视为错误）
+# PHP 5 专属：
+# - zlib 模块入口直接赋型参不匹配的全局构造函数；Clang 16+ 默认视为错误，改用 Zend 自带 ZEND_GINIT 转换宏
+# - aarch64 GCC 会把 "X" 约束分配到浮点/向量寄存器，生成非法的 mul xN,vN,vN；与 PHP 7.x 一致改用 "=&r"/"r"
+# - external libgd 不保证链接 libXpm：X11/xpm.h 与 XpmLibraryVersion 查询只属于 bundled GD（同 PHP 7.4）
 program = "sh"
 args = ["-c", '''
 case "{version}" in
   5.*|7.4.*) ;;
   *) exit 0 ;;
 esac
-python3 - <<'PY'
+is_php5=false
+case "{version}" in
+  5.*)
+    is_php5=true
+    sed -i.bak 's/ZEND_MODULE_GLOBALS_CTOR_N(zlib),/ZEND_GINIT(zlib),/' ext/zlib/zlib.c
+    grep -Fq 'ZEND_GINIT(zlib),' ext/zlib/zlib.c
+    ;;
+esac
+python3 - "{version}" <<'PY'
+import sys
 from pathlib import Path
+
+is_php5 = sys.argv[1].startswith("5.")
 
 def patch(path, old, new):
     file = Path(path)
@@ -224,6 +242,7 @@ def patch(path, old, new):
         raise SystemExit("补丁上下文未匹配：" + path)
     file.write_text(text.replace(old, new, 1))
 
+# libxml2 2.12+ 接口/头文件兼容（PHP 5.6 与 7.4 共用）
 patch("ext/dom/document.c",
       "#include <libxml/SAX.h>\n",
       "#include <libxml/SAX.h>\n#include <libxml/xmlsave.h>\n")
@@ -273,8 +292,6 @@ patch("ext/libxml/libxml.c",
       "\n"
       "\terror = xmlGetLastError();")
 
-# libxml2 2.9.8 起 xmlHashScanner 的 name 参数改为 const xmlChar *；PHP 7.4 已按
-# LIBXML_VERSION >= 20908 条件化，PHP 5.6 仍是无条件旧签名（Clang 16+ 视为错误）
 dom_iterators = Path("ext/dom/dom_iterators.c")
 dom_text = dom_iterators.read_text()
 if "LIBXML_VERSION >= 20908" not in dom_text:
@@ -289,49 +306,25 @@ if "LIBXML_VERSION >= 20908" not in dom_text:
         "static void itemHashScanner (void *payload, void *data, xmlChar *name)\n"
         "#endif\n",
         1))
+
+if is_php5:
+    patch("Zend/zend_multiply.h",
+          ': "=X"(__tmpvar), "=X"(usedval)',
+          ': "=&r"(__tmpvar), "=&r"(usedval)')
+    patch("Zend/zend_multiply.h",
+          ': "X"(a), "X"(b));',
+          ': "r"(a), "r"(b));')
+    patch("ext/gd/gd.c",
+          "#ifdef HAVE_GD_XPM\n# include <X11/xpm.h>\n#endif",
+          "#if defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)\n# include <X11/xpm.h>\n#endif")
+    patch("ext/gd/gd.c",
+          "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif",
+          "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n#if defined(HAVE_GD_BUNDLED)\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif\n#endif")
 PY
-''']
-cwd = "{src}"
-timeout_secs = 120
-
-[[build.steps]]
-label = "适配 PHP 5 旧工具链（Clang / ARM64 / GD XPM）"
-# - PHP 5.6 zlib 模块入口直接赋型参不匹配的全局构造函数；Clang 16+ 默认视为错误，改用 Zend 自带转换宏
-# - aarch64 GCC 会把 "X" 约束分配到浮点/向量寄存器，生成非法的 mul xN,vN,vN；与 PHP 7.x 一致改用 "=&r"/"r"
-# - external libgd 不保证链接 libXpm：X11/xpm.h 与 XpmLibraryVersion 查询只属于 bundled GD（同 PHP 7.4）
-program = "sh"
-args = ["-c", '''
-case "{version}" in
-  5.*) ;;
-  *) exit 0 ;;
-esac
-sed -i.bak 's/ZEND_MODULE_GLOBALS_CTOR_N(zlib),/ZEND_GINIT(zlib),/' ext/zlib/zlib.c
-grep -Fq 'ZEND_GINIT(zlib),' ext/zlib/zlib.c
-python3 - <<'PY'
-from pathlib import Path
-
-def patch(path, old, new):
-    file = Path(path)
-    text = file.read_text()
-    if old not in text:
-        raise SystemExit("补丁上下文未匹配：" + path)
-    file.write_text(text.replace(old, new, 1))
-
-patch("Zend/zend_multiply.h",
-      ': "=X"(__tmpvar), "=X"(usedval)',
-      ': "=&r"(__tmpvar), "=&r"(usedval)')
-patch("Zend/zend_multiply.h",
-      ': "X"(a), "X"(b));',
-      ': "r"(a), "r"(b));')
-patch("ext/gd/gd.c",
-      "#ifdef HAVE_GD_XPM\n# include <X11/xpm.h>\n#endif",
-      "#if defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)\n# include <X11/xpm.h>\n#endif")
-patch("ext/gd/gd.c",
-      "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif",
-      "#if defined(HAVE_GD_XPM)\n\tphp_info_print_table_row(2, \"XPM Support\", \"enabled\");\n#if defined(HAVE_GD_BUNDLED)\n\t{\n\t\tchar tmp[12];\n\t\tsnprintf(tmp, sizeof(tmp), \"%d\", XpmLibraryVersion());\n\t\tphp_info_print_table_row(2, \"libXpm Version\", tmp);\n\t}\n#endif\n#endif")
-PY
-grep -Fq '"=&r"(__tmpvar)' Zend/zend_multiply.h
-grep -Fq 'defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)' ext/gd/gd.c
+if [ "$is_php5" = true ]; then
+  grep -Fq '"=&r"(__tmpvar)' Zend/zend_multiply.h
+  grep -Fq 'defined(HAVE_GD_XPM) && defined(HAVE_GD_BUNDLED)' ext/gd/gd.c
+fi
 ''']
 cwd = "{src}"
 timeout_secs = 120
