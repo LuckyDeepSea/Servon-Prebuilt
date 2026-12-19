@@ -41,7 +41,7 @@ npm install
 
 # 自动检测各服务最新版本并生成构建矩阵（CI 的 plan 阶段就是跑这个）
 node plan.mjs --per-line 1
-node plan.mjs --services redis,php --min-versions "redis=7.2" --min-versions-eol "php=5.6" --per-line 1
+node plan.mjs --services redis,php --min-versions "php=7.0" --per-line 1
 
 # 只看计划，不执行
 node build.mjs --service redis --version 8.12.2 --os darwin --arch arm64 --dry-run
@@ -77,8 +77,8 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
 | `json`（JSON 接口 + 正则） | go / java / php（php.net releases） |
 | `github`（Releases，兜底 tags） | caddy / etcd / meilisearch / memcached / python |
 
-`plan.mjs` 默认按各服务内置的**最低发行线**（维护中 / EOL 分开，可用 `--min-versions` / `--min-versions-eol` 按 `service=版本` 逐个覆盖，版本按该服务实际 `releaseLine` 归一）过滤，再按清单 `[latest].eol_api`（endoflife.date）把选中的版本拆成两条分支
-（全局最新始终视为维护中；`include_eol=false` / `--exclude-eol` 可只保留维护中版本）：
+`plan.mjs` 默认按各服务内置的**单一最低发行线**（可用 `--min-versions` 按 `service=版本` 仅覆盖指定服务，版本按该服务实际 `releaseLine` 归一）过滤，再自动按清单 `[latest].eol_api`（endoflife.date）拆成维护中 / EOL 两条分支
+（全局最新始终视为维护中；`include_eol=false` / `--exclude-eol` 可只保留维护中版本；维护中版本到期转 EOL 时无需调整下限表）：
 - **维护中版本**：使用当前 runner 与矩阵；
 - **EOL 版本**：使用独立矩阵与旧 runner（macOS x64/arm64 + Linux x64/arm64，四平台），
   并通过 `.github/actions/eol-deps` 缓存旧依赖（OpenSSL 1.0.2u / 1.1.1w、PCRE1），
@@ -244,8 +244,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 | 输入 | 类型 | 说明 |
 | --- | --- | --- |
 | `services` | string | 构建范围（逗号分隔；留空 = 全部）。已发布的版本默认跳过 |
-| `min_versions` | string | 各服务最低维护中发行线（逗号分隔 `service=版本`，如 `nginx=1.30`；留空 = 内置默认） |
-| `min_versions_eol` | string | 各服务最低 EOL 发行线（逗号分隔 `service=版本`，如 `php=5.6`；留空 = 内置默认） |
+| `min_versions` | string | 各服务最低构建发行线（逗号/空格分隔 `service=版本`，仅填要覆盖的项，如 `php=7.0,nginx=1.24`；留空 = 内置默认；维护/EOL 自动按 `eol_api` 拆分） |
 | `per_line` | string | 每条发行线构建最新几个版本（默认 1） |
 | `include_eol` | boolean | 是否规划 EOL 历史发行线（默认 `true`）：规划结果拆成「维护中」与「EOL」两条独立矩阵/构建分支；`false` 时只构建维护中版本（CLI `--exclude-eol`） |
 | `force` | boolean | 忽略已发布索引、把本轮选中的服务全部重编（见「强制重建」） |
@@ -254,19 +253,19 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 | `eol_macos_x64_runner` / `eol_macos_arm64_runner` | choice | EOL 分支旧系统 runner（默认 `macos-15-intel` / `macos-15`） |
 | `eol_linux_x64_runner` / `eol_linux_arm_runner` | choice | EOL 分支旧系统 runner（默认 `ubuntu-22.04` / `ubuntu-22.04-arm`） |
 
-**内置最低发行线默认值**（来自 run `50359442031` / `50509042533` 在 `lines=10` 时发现并构建的最低版本；PHP EOL 按 5.6 补齐 7.0–7.3 / 8.0）：
+**内置最低发行线默认值**（来自 run `50359442031` / `50509042533` 在 `lines=10` 时发现并构建的最低版本；PHP 从 5.6 起并补齐 7.0–7.3 / 8.0）：
 
-| 服务 | 维护中最低 | EOL 最低 |
-| --- | --- | --- |
-| apache | 2.4 | 2.0 |
-| memcached | 1.6 | 1.2 |
-| nginx | 1.30 | 1.22 |
-| php | 8.2 | 5.6 |
-| postgresql | 15 | 10 |
-| redis | 7.2 | 7.0 |
-| ruby | 3.3 | 2.4 |
+| 服务 | 最低构建发行线 |
+| --- | --- |
+| apache | 2.0 |
+| memcached | 1.2 |
+| nginx | 1.22 |
+| php | 5.6 |
+| postgresql | 10 |
+| redis | 7.0 |
+| ruby | 2.4 |
 
-`plan.mjs` 在 `--min-versions` / `--min-versions-eol` 中按 `service=版本` 逐服务覆盖默认值（版本可写发行线或完整版本，按该服务实际 `releaseLine` 归一，如 PostgreSQL `9.6.24` → `9.6`、`10.23` → `10`）；未声明的服务沿用默认值。EOL 生命周期数据中每个 cycle 的 `latest` 也会作为候选补入（与 Servon 端 `discover.rs` 一致），因此 PHP 7.0–7.3 / 8.0 等旧分支可从 php.net 按版本补齐校验和。
+`plan.mjs` 按 `--min-versions` 中的 `service=版本` 逐服务覆盖默认值（版本可写发行线或完整版本，按该服务实际 `releaseLine` 归一，如 PostgreSQL `9.6.24` → `9.6`、`10.23` → `10`）；未声明服务沿用默认值。单一最低发行线之上的所有发行线由 `eol_api` 自动分成维护中 / EOL，维护中版本到期变成 EOL 不需要改配置。EOL 生命周期数据中每个 cycle 的 `latest` 也会作为候选补入（与 Servon 端 `discover.rs` 一致），因此 PHP 7.0–7.3 / 8.0 等旧分支可从 php.net 按版本补齐校验和。
 
 **runner 标签会先过白名单**：`plan` job 的第一步把所有 runner 输入逐一对白名单校验，
 非法值直接 `::error::` 并让 job 失败（空值回落默认）。原因是 `choice` 只在 UI 里限死选项，

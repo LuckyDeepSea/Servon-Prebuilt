@@ -12,11 +12,7 @@ on:
         required: false
         default: ''
       min_versions:
-        description: '各服务最低维护中发行线（逗号分隔 service=版本，如 nginx=1.30；留空=内置默认）'
-        required: false
-        default: ''
-      min_versions_eol:
-        description: '各服务最低 EOL 发行线（逗号分隔 service=版本，如 php=5.6；留空=内置默认）'
+        description: '各服务最低构建发行线（逗号/空格分隔 service=版本，仅填要覆盖的项，如 php=7.0,nginx=1.24；留空=内置默认）'
         required: false
         default: ''
       per_line:
@@ -241,7 +237,6 @@ jobs:
           # 输入一律经 env 传入：直接插进 `run: |` 的 `${{ }}` 会在 shell 解析**之前**展开，
           # 值里的 `"` 能闭合引号并注入 `$( )`——数组只防分词，防不住这个。
           IN_MIN_VERSIONS: ${{ github.event.inputs.min_versions || '' }}
-          IN_MIN_VERSIONS_EOL: ${{ github.event.inputs.min_versions_eol || '' }}
           IN_PER_LINE: ${{ github.event.inputs.per_line || '1' }}
           IN_SERVICES: ${{ github.event.inputs.services }}
           IN_FORCE: ${{ github.event.inputs.force }}
@@ -250,9 +245,6 @@ jobs:
           ARGS=(--per-line="$IN_PER_LINE")
           if [ -n "$IN_MIN_VERSIONS" ]; then
             ARGS+=(--min-versions="$IN_MIN_VERSIONS")
-          fi
-          if [ -n "$IN_MIN_VERSIONS_EOL" ]; then
-            ARGS+=(--min-versions-eol="$IN_MIN_VERSIONS_EOL")
           fi
           if [ -n "$IN_SERVICES" ]; then
             ARGS+=(--services="$IN_SERVICES")

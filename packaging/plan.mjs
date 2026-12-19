@@ -5,7 +5,7 @@
  *
  * 用法：
  *   node plan.mjs                       # 输出 JSON 矩阵到 stdout（使用内置最低发行线默认值）
- *   node plan.mjs --min-versions "nginx=1.30" --min-versions-eol "php=5.6" --per-line 1
+ *   node plan.mjs --min-versions "php=7.0,nginx=1.24" --per-line 1
  *   node plan.mjs --services redis,php  # 只规划指定服务
  *   node plan.mjs --index dist/index.json   # 已有产物索引（避免重复构建）
  */
@@ -25,24 +25,24 @@ const positiveIntArg = (raw, fallback, name) => {
   }
   return Number(raw.trim());
 };
-if (args.lines !== undefined) {
-  console.error('  --lines 已移除，请改用 --min-versions / --min-versions-eol');
+if (args.lines !== undefined || args['min-versions-eol'] !== undefined) {
+  console.error('  --lines / --min-versions-eol 已移除，请改用单一 --min-versions（auto 拆分维护中/EOL）');
   process.exit(1);
 }
 const perLine = positiveIntArg(args['per-line'], 1, 'per-line');
-// 各源码构建服务的默认最低发行线（维护中 / EOL 分开设置）：
-// - maintained/eol 均按 releaseLine 归一（见下），低于该发行线的版本不再构建；
+// 各源码构建服务的默认最低构建发行线（单一下限，维护中 / EOL 仍由 eol_api 自动区分）：
+// - 低于该发行线的版本不再构建；维护中版本随时变成 EOL 也无需调整本表；
 // - 默认值覆盖两轮 lines=10 流水线（run 50359442031 / 50509042533）发现并构建的最低版本，
-//   PHP 的 EOL 最低到 5.6 并补齐 EOL cycle 漏掉的 7.0–7.3 / 8.0；
-// - 可用 --min-versions / --min-versions-eol 按 service=版本 逐个覆盖。
+//   PHP 从 5.6 起（EOL cycle 补全 7.0–7.3 / 8.0）；
+// - 可用 --min-versions 按 service=版本 逐个覆盖。
 const DEFAULT_MIN_VERSIONS = {
-  apache: { maintained: '2.4', eol: '2.0' },
-  memcached: { maintained: '1.6', eol: '1.2' },
-  nginx: { maintained: '1.30', eol: '1.22' },
-  php: { maintained: '8.2', eol: '5.6' },
-  postgresql: { maintained: '15', eol: '10' },
-  redis: { maintained: '7.2', eol: '7.0' },
-  ruby: { maintained: '3.3', eol: '2.4' },
+  apache: '2.0',
+  memcached: '1.2',
+  nginx: '1.22',
+  php: '5.6',
+  postgresql: '10',
+  redis: '7.0',
+  ruby: '2.4',
 };
 // 默认两条分支都规划（维护中 + EOL）；--exclude-eol 只保留维护中版本（workflow include_eol=false）。
 const excludeEol = Boolean(args['exclude-eol']);
@@ -103,7 +103,7 @@ const releaseLine = (version) => {
   return `${parts[0] ?? ''}.${parts[1] ?? ''}`;
 };
 
-/** 解析 `service=最低发行线` 覆盖表（逗号或换行分隔；版本按 releaseLine 归一）。 */
+/** 解析 `service=最低发行线` 覆盖表（逗号/空白/换行分隔；版本按该服务实际发行线归一）。 */
 const parseMinVersionOverrides = (raw, argName) => {
   const overrides = new Map();
   if (raw === undefined) return overrides;
@@ -111,7 +111,7 @@ const parseMinVersionOverrides = (raw, argName) => {
     console.error(`  --${argName} 需要 service=版本,... 字符串`);
     process.exit(1);
   }
-  for (const rawItem of raw.split(/[\n,]+/)) {
+  for (const rawItem of raw.split(/[\s,]+/)) {
     const item = rawItem.trim();
     if (!item) continue;
     const eq = item.indexOf('=');
@@ -133,8 +133,7 @@ const parseMinVersionOverrides = (raw, argName) => {
   }
   return overrides;
 };
-const maintainedMinOverrides = parseMinVersionOverrides(args['min-versions'], 'min-versions');
-const eolMinOverrides = parseMinVersionOverrides(args['min-versions-eol'], 'min-versions-eol');
+const minVersionOverrides = parseMinVersionOverrides(args['min-versions'], 'min-versions');
 
 /**
  * 把用户/默认的最低版本归一到该服务实际使用的发行线：
@@ -496,8 +495,8 @@ for (const manifest of manifests.values()) {
   }
   plannedServices += 1;
 
-  const floors = DEFAULT_MIN_VERSIONS[id];
-  if (!floors) {
+  const defaultFloor = DEFAULT_MIN_VERSIONS[id];
+  if (!defaultFloor) {
     throw new Error(`${id} 未配置最低发行线（DEFAULT_MIN_VERSIONS），请补充默认范围`);
   }
   const cycles = manifest.latest.eol_api
@@ -526,31 +525,23 @@ for (const manifest of manifests.values()) {
   const entries = [...merged.values()].sort((a, b) =>
     compareVersionsDesc(a.version, b.version),
   );
-  const maintainedMin = deriveFloorLine(maintainedMinOverrides.get(id) ?? floors.maintained, entries);
-  const eolMin = deriveFloorLine(eolMinOverrides.get(id) ?? floors.eol, entries);
+  const minLine = deriveFloorLine(minVersionOverrides.get(id) ?? defaultFloor, entries);
   const newest = entries[0]?.version ?? '';
-  const eolFlags = entries.map((entry) => isEolVersion(entry.version, newest, cycles, today));
-  const maintainedEntries = selectTrackEntries(
-    entries.filter((_, index) => !eolFlags[index]),
-    maintainedMin,
-    perLine,
-  );
-  const eolEntries = excludeEol
-    ? []
-    : selectTrackEntries(
-        entries.filter((_, index) => eolFlags[index]),
-        eolMin,
-        perLine,
-      );
+  const candidates = selectTrackEntries(entries, minLine, perLine);
+  const maintainedEntries = [];
+  const eolEntries = [];
+  for (const entry of candidates) {
+    if (isEolVersion(entry.version, newest, cycles, today)) {
+      if (!excludeEol) eolEntries.push(entry);
+    } else {
+      maintainedEntries.push(entry);
+    }
+  }
   const selectedEntries = [...maintainedEntries, ...eolEntries];
   discoveredServices += 1;
-  floorSummary.push(
-    `${id}: 维护>=${maintainedMin}${excludeEol ? '' : `，EOL>=${eolMin}`}`,
-  );
+  floorSummary.push(`${id}: >=${minLine}`);
   if (selectedEntries.length === 0) {
-    console.error(
-      `  ⚠ ${id} 发现 ${entries.length} 个版本但均低于最低发行线（维护>=${maintainedMin}${excludeEol ? '' : `，EOL>=${eolMin}`}）`,
-    );
+    console.error(`  ⚠ ${id} 发现 ${entries.length} 个版本但均低于最低发行线（>=${minLine}）`);
     summary.push(`${id}: 无满足最低发行线的版本`);
     continue;
   }
@@ -601,7 +592,7 @@ if (plannedServices > 0 && discoveredServices === 0) {
   console.error('所有服务均未发现任何版本（上游不可用 / 限流 / 解析失败？）');
   process.exit(1);
 }
-console.error(`最低发行线（可被 --min-versions / --min-versions-eol 覆盖）：\n  ${floorSummary.join('\n  ')}`);
+console.error(`最低发行线（可被 --min-versions 覆盖）：\n  ${floorSummary.join('\n  ')}`);
 console.error(`规划结果：\n  ${summary.join('\n  ')}`);
 console.error(`待构建：${matrix.length} 个（服务 × 版本）`);
 
