@@ -25,8 +25,9 @@ const positiveIntArg = (raw, fallback, name) => {
   }
   return Number(raw.trim());
 };
+const NUMERIC_VERSION_RE = /^\d+(?:\.\d+)*$/;
 if (args.lines !== undefined || args['min-versions-eol'] !== undefined) {
-  console.error('  --lines / --min-versions-eol 已移除，请改用单一 --min-versions（auto 拆分维护中/EOL）');
+  console.error('  --lines / --min-versions-eol 已移除，请改用单一 --min-versions（维护中/EOL 自动拆分）');
   process.exit(1);
 }
 const perLine = positiveIntArg(args['per-line'], 1, 'per-line');
@@ -117,7 +118,7 @@ const parseMinVersionOverrides = (raw, argName) => {
     const eq = item.indexOf('=');
     const service = eq > 0 ? item.slice(0, eq).trim() : '';
     const version = eq > 0 ? item.slice(eq + 1).trim() : '';
-    if (!service || !/^\d+(?:\.\d+)*$/.test(version)) {
+    if (!service || !NUMERIC_VERSION_RE.test(version)) {
       console.error(`  --${argName} 项格式应为 service=版本（收到：${item}）`);
       process.exit(1);
     }
@@ -152,10 +153,10 @@ const deriveFloorLine = (rawVersion, entries) => {
 };
 
 /**
- * 按发行线挑选指定 track 的版本：跳过低于 `minLine` 的发行线，
+ * 按最低发行线挑选：跳过低于 `minLine` 的发行线，
  * 每条发行线最多取前 `perLine` 个版本（entries 已按版本降序）。
  */
-const selectTrackEntries = (entries, minLine, perLine) => {
+const selectEntriesByMinLine = (entries, minLine, perLine) => {
   const buckets = new Map();
   const orderedLines = [];
   for (const entry of entries) {
@@ -513,7 +514,7 @@ for (const manifest of manifests.values()) {
   for (const cycle of cycles) {
     if (
       !cycle.latest ||
-      !/^\d+(?:\.\d+)*$/.test(cycle.latest) ||
+      !NUMERIC_VERSION_RE.test(cycle.latest) ||
       merged.has(cycle.latest)
     ) {
       continue;
@@ -527,7 +528,7 @@ for (const manifest of manifests.values()) {
   );
   const minLine = deriveFloorLine(minVersionOverrides.get(id) ?? defaultFloor, entries);
   const newest = entries[0]?.version ?? '';
-  const candidates = selectTrackEntries(entries, minLine, perLine);
+  const candidates = selectEntriesByMinLine(entries, minLine, perLine);
   const maintainedEntries = [];
   const eolEntries = [];
   for (const entry of candidates) {
