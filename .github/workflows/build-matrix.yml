@@ -1,4 +1,4 @@
-name: 构建矩阵（单批）
+name: 预编译包构建 · 内部矩阵（不可单独运行）
 
 # 由 prebuilt.yml 的静态门控 job 在对应矩阵非空时调用：
 # 门控 job 名称固定且不含 matrix 表达式，空矩阵时只显示干净的 skipped job；
