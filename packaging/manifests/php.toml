@@ -196,9 +196,28 @@ case "{version}" in
     fi
     ;;
 esac
+case "{version}" in
+  5.*|7.[01].*)
+    # 旧 configure 的 sprintf 检测程序无 <stdio.h>/隐式 int，Clang 16+ 误判 broken；
+    # 生成的 php_config.h 在 C++ 不同 linkage 上下文重复声明 zend_sprintf，改回标准 sprintf 宏
+    if grep -Fq '#define ZEND_BROKEN_SPRINTF 1' main/php_config.h; then
+      sed -i.bak 's/^#define ZEND_BROKEN_SPRINTF 1$/#define ZEND_BROKEN_SPRINTF 0/' main/php_config.h
+    fi
+    grep -Fq '#define ZEND_BROKEN_SPRINTF 0' main/php_config.h
+    ;;
+esac
 if [ "${icu_major:-0}" -ge 74 ] 2>/dev/null; then
   sed -i.bak 's/^CXXFLAGS_CLEAN =/CXXFLAGS_CLEAN = -std=gnu++17/' Makefile
   grep -Fq 'CXXFLAGS_CLEAN = -std=gnu++17' Makefile
+  # PHP 8.0 的源文件级 CXX 标志排在 CXXFLAGS_CLEAN 之后，会把源 flags 里的 -std=c++11 覆盖回来；
+  # configure 已生成 Makefile.objects 规则，统一把 C++11/0x 升级为 gnu++17
+  if [ -f Makefile.objects ]; then
+    sed -i.bak -E 's/-std=(c|gnu)\+\+(11|0x)/-std=gnu++17/g' Makefile.objects
+    if grep -Eq -- '-std=(c|gnu)\+\+(11|0x)' Makefile.objects; then
+      echo "Makefile.objects 仍含旧 C++ 标准" >&2
+      exit 1
+    fi
+  fi
 fi
 ''']
 cwd = "{src}"
@@ -369,6 +388,7 @@ if is_php5 or version.startswith("7.0."):
     # 5.6 / 7.0 的 Zend/main/ext 头仍保留 register 声明，清理后再编译 intl
     for header in (
         "Zend/zend_hash.h",
+        "Zend/zend_string.h",
         "Zend/zend_operators.h",
         "main/snprintf.h",
         "main/php.h",
@@ -382,7 +402,19 @@ if is_php5 or version.startswith("7.0."):
         if re.search(r"\bregister\b", header_file.read_text()):
             raise SystemExit("register 关键字未清理：" + header)
 
+if parts[0] == "7" and int(parts[1]) < 4:
+    # PHP 7.0-7.3 pdo_pgsql 仍按旧 zend_ulong *len 实现，PDO 回调 typedef 已改 size_t *len；
+    # macOS 上 uint64_t (unsigned long long) 与 size_t (unsigned long) 不同导致函数指针不兼容
+    patch("ext/pdo_pgsql/pgsql_statement.c",
+          "static int pgsql_stmt_get_col(pdo_stmt_t *stmt, int colno, char **ptr, zend_ulong *len, int *caller_frees )",
+          "static int pgsql_stmt_get_col(pdo_stmt_t *stmt, int colno, char **ptr, size_t *len, int *caller_frees )")
+
 if is_php5:
+    # PHP 5.6 mbstring UTF-8 mobile 文件漏了 mbfl_filt_put_invalid_char 原型（定义在 mbfilter_utf8.c）
+    patch("ext/mbstring/libmbfl/filters/mbfilter_utf8_mobile.c",
+          "extern int mbfl_filt_conv_utf8_wchar_flush(mbfl_convert_filter *filter);\n",
+          "extern int mbfl_filt_conv_utf8_wchar_flush(mbfl_convert_filter *filter);\n"
+          "extern int mbfl_filt_put_invalid_char(int c, mbfl_convert_filter *filter);\n")
     # PHP 5.6 bundled libmagic 的 PHP 专用 file_replace 缺返回类型（C89 默认 int，Clang 16+ 报错）；同 PHP 7.4 补 protected int
     patch("ext/fileinfo/libmagic/funcs.c",
           "\nfile_replace(struct magic_set *ms, const char *pat, const char *rep)\n",
