@@ -109,7 +109,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # 产物下载地址前缀（3 个构建 job + 发布后校验共用）
+  # 产物下载地址前缀（构建 job + 发布后校验共用）
   RELEASE_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
 
 jobs:

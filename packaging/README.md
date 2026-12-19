@@ -329,10 +329,11 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 ## 构建矩阵（CI）
 
 ```text
-plan               自动发现 → matrix_macos_arm64 / matrix_macos_x64 / matrix_other / targets
- ├─ warm-macos-arm64 ─→ build-macos-arm64   （arm64 有 bottle，预热很快）
- ├─ warm-macos-x64   ─→ build-macos-x64     （Intel 无 bottle，要源码编译，慢）
- └─ build                                  （Linux，不等预热）
+plan               自动发现 → 维护中 / EOL 两套矩阵（macos_arm64 / macos_x64 / other）+ targets
+ ├─ 非空矩阵门控 job ─→ build-matrix.yml reusable workflow（按矩阵展开服务 版本 · 平台-架构）
+ │   维护中 macOS 先经 warm-macos-*（arm64 有 bottle 很快；Intel 无 bottle 要源码编译）
+ │   EOL macOS 先经 warm-eol-macos-*；EOL Linux 先经 warm-eol-linux-*
+ └─ 空矩阵门控 job   直接 skipped（静态名称，不再显示 ${{ matrix.* }} 原始占位名）
 publish            合并索引 → 上传 Release → 端到端校验（.github/actions/publish）
 补发产物           复用某次运行已构建的产物，走同一套发布逻辑（workflow_dispatch）
 ```
