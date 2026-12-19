@@ -238,6 +238,7 @@ case "{version}" in
     ;;
 esac
 python3 - "{version}" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -362,6 +363,24 @@ if is_legacy_gd:
           "#elif defined(HAVE_GD_JPG)\n"
           "# define JPEG_LIB_VERSION 0\n"
           "#endif")
+
+if is_php5 or version.startswith("7.0."):
+    # ICU 74+ 强制 intl 用 -std=gnu++17；C++17 移除 register 存储类，PHP 7.1+ 已清理头文件，
+    # 5.6 / 7.0 的 Zend/main/ext 头仍保留 register 声明，清理后再编译 intl
+    for header in (
+        "Zend/zend_hash.h",
+        "Zend/zend_operators.h",
+        "main/snprintf.h",
+        "main/php.h",
+        "ext/standard/php_smart_str.h",
+    ):
+        header_file = Path(header)
+        if not header_file.exists():
+            continue
+        header_text = header_file.read_text()
+        header_file.write_text(re.sub(r"\bregister\s+", "", header_text))
+        if re.search(r"\bregister\b", header_file.read_text()):
+            raise SystemExit("register 关键字未清理：" + header)
 
 if is_php5:
     # PHP 5.6 bundled libmagic 的 PHP 专用 file_replace 缺返回类型（C89 默认 int，Clang 16+ 报错）；同 PHP 7.4 补 protected int
