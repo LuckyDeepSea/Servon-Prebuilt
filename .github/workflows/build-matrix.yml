@@ -1,0 +1,58 @@
+name: 构建矩阵（单批）
+
+# 由 prebuilt.yml 的静态门控 job 在对应矩阵非空时调用：
+# 门控 job 名称固定且不含 matrix 表达式，空矩阵时只显示干净的 skipped job；
+# 非空时进入本 reusable workflow，按 matrix entries 展示 "服务 版本 · 平台-架构"。
+
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: 非空构建矩阵 JSON（{"include":[...]}）
+        required: true
+        type: string
+      eol:
+        description: 是否 EOL 分支构建（旧 runner / 兼容依赖）
+        required: false
+        type: boolean
+        default: false
+      eol_label:
+        description: 展示名中的 EOL 前缀（"EOL " 或 ""）
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/prebuilt
+
+jobs:
+  build:
+    name: "🏗️ ${{ inputs.eol_label }}${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+      - name: 构建免编译包
+        uses: ./.github/actions/build
+        with:
+          service: ${{ matrix.service }}
+          version: ${{ matrix.version }}
+          target_os: ${{ matrix.target_os }}
+          arch: ${{ matrix.arch }}
+          base_url: ${{ env.RELEASE_BASE_URL }}
+          eol: ${{ inputs.eol }}

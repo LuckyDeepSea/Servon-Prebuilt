@@ -343,6 +343,10 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 - **runner**：macOS `macos-26-intel`（x64）/ `macos-26`（arm64）；Linux `ubuntu-latest` / `ubuntu-26.04-arm`。
   Windows 平台都是官方预编译（`skip_build`）或清单未声明，**不会排构建 job**。
 - **串行保护**：`concurrency: { group: prebuilt, cancel-in-progress: false }`——并发 run 会重复构建并互相覆盖索引。
+- **空矩阵展示**：6 个矩阵构建 job（`build-macos-arm64` / `build-macos-x64` / `build` 及对应 EOL）改为静态名称的门控 job：
+  对应矩阵非空时调用 `.github/workflows/build-matrix.yml` reusable workflow 展开 `matrix_*` 并显示
+  「服务 版本 · 平台-架构」名称；矩阵为空时只显示正常的「🏗️ 构建（macOS arm64）」等 skipped job，
+  不再出现未展开的 `${{ matrix.service }} ...` 占位名称。
 - **artifact 传输重试**：`.github/actions/artifact-upload` / `artifact-download` 包装
   `actions/upload-artifact@v7` / `actions/download-artifact@v8`：DNS / 连接瞬时失败（如 `ENOTFOUND`）
   时等待重试（5s / 15s，最多 3 次）；上传 `overwrite: true` 会先删除同名旧/残留 artifact 再上传全新完整压缩包
