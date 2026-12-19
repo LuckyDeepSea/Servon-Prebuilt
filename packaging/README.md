@@ -104,6 +104,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   且 external libgd 的 XPM 只保留 bundled GD 的 `X11/xpm.h` 与 `XpmLibraryVersion()` 查询（同 PHP 7.4，external libgd 不保证链接 libXpm）；
   PHP 5.6 的 `ext/dom/dom_iterators.c` 按 `LIBXML_VERSION >= 20908` 给 `itemHashScanner` 的 `xmlChar *name` 补 `const` 分支（libxml2 2.9.8+ 的 `xmlHashScanner` 要求 `const xmlChar *`，同 PHP 7.4）；
   PHP 5.6 bundled libmagic 的 `ext/fileinfo/libmagic/funcs.c` 中 PHP 专用 `file_replace()` 缺返回类型（Clang 16+ 禁止隐式 int），与 PHP 7.4 一致补 `protected int`；
+  PHP 7.3–7.4 / 8.0 的 `Zend/zend_string.c` x86_64/i386 内联汇编改用 GNU 数字本地标签并把 `delta` 改为 `uintptr_t`（Xcode 16 Clang 在 Mach-O 下合并非本地 `.LL` 符号会导致 PHP CLI 启动/生成 `phar.php` 段错误，MacPorts #70987 / php-src #16168）；
   macOS 上 PHP <8.2 的旧 bundled PCRE/PCRE2 sljit 补 `<libkern/OSCacheControl.h>` 声明 `sys_icache_invalidate`（Clang 16+ 拒绝隐式声明）；
   PHP 全版本在 macOS configure 额外传 `LIBS=-lresolv`（SDK `<resolv.h>` 把 `dn_expand`/`dn_skipname`/`res_init` 宏映射到 libresolv 的 `res_9_*`，configure 符号探测在 libSystem 找到旧名而不会自动加 `-lresolv`）；
   占位符展开（`common.mjs::expandVars`）只替换已知变量并原样保留未知 `{...}`/shell `${...}`/C 花括号，与 Servon 端
@@ -375,7 +376,10 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 ## 已验证
 
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
-- ⚠️ CI run `50509042533`（`2aa148e`）复核：`EOL php 5.6.40 · macos-arm64` 编译到 `ext/fileinfo/libmagic/funcs.c:440` 报 `type specifier missing, defaults to 'int'`（`file_replace()` 缺返回类型，Clang 16+ 视为错误）；已在 PHP 5 分支补 `protected int`（同 PHP 7.4，审计 #19）；旧 run 其余排队/macos job 仍待新提交复验。
+- ⚠️ CI run `50509042533`（`2aa148e`）新进度复核：
+  - `EOL php 5.6.40 · macos-arm64/x64` 均在 `ext/fileinfo/libmagic/funcs.c:440` 报 `file_replace()` 缺返回类型（Clang 16+ 禁止隐式 int）；已补 `protected int`（同 PHP 7.4，审计 #19）；
+  - `EOL php 7.4.33 · macos-x64` 链接通过但 `make` 生成 `ext/phar/phar.php` 时 `sapi/cli/php` 段错误（Error 139）；Xcode 16 Clang 在 Mach-O 下把 `Zend/zend_string.c` 的 ELF 风格 `.LL` 局部汇编标签当非本地并合并，已改 GNU 数字本地标签 + `uintptr_t delta`（同 PHP 8.1+ / MacPorts #70987，审计 #20）；
+  - 其余已完成 job 成功；run 仍在进行，需用最新提交重新触发复验后续 macOS PHP 构建。
 - ⚠️ CI run `50359442031`（`44e6a90`）全量复核（216 job：202 success / 8 failure / 6 cancelled）：
   - 真代码失败：PHP 5.6 macOS x64/arm64 的 `ext/dom/dom_iterators.c` `xmlHashScanner` 回调缺 `const xmlChar *`（已按 `LIBXML_VERSION >= 20908` 与 PHP 7.4 对齐）；PHP 7.4 macOS x64/arm64 链接缺 `res_9_*`（已在后续提交 `8dcef77` 注入 `LIBS=-lresolv`）；
   - 网络失败：`php 8.2.37 · macos-x64` 与 `EOL nginx 1.23.4 · macos-x64` 下载 plan artifact `Failed to ListArtifacts: ENOTFOUND`，`EOL nginx 1.27.5 · macos-arm64` 构建/打包成功但上传 artifact `ENOTFOUND`；已给所有 artifact 上传/下载加 3 次重试包装（本提交）；

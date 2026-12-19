@@ -334,6 +334,41 @@ cwd = "{src}"
 timeout_secs = 120
 
 [[build.steps]]
+label = "修复 macOS x86_64 内联汇编局部标签（PHP 7.3–7.4 / 8.0）"
+# Xcode 16 Clang 在 Mach-O 下不把 ELF 风格 .LL 标签视为本地符号，优化器合并后
+# PHP CLI 启动/生成 phar.php 会段错误（MacPorts #70987 / php-src #16168）；
+# 改用 GNU 数字本地标签并把 delta 改为 uintptr_t（同 PHP 8.1+ 上游写法）
+program = "sh"
+args = ["-c", '''
+case "{version}" in
+  7.3.*|7.4.*|8.0.*) ;;
+  *) exit 0 ;;
+esac
+python3 - <<'PY'
+from pathlib import Path
+
+file = Path("Zend/zend_string.c")
+text = file.read_text()
+if ".LL0%=" in text:
+    for idx in range(4):
+        text = text.replace(f".LL{idx}%=:", f"{idx}:")
+    for idx, direction in ((0, "b"), (1, "f"), (2, "f"), (3, "f")):
+        text = text.replace(f".LL{idx}%=", f"{idx}{direction}")
+    text = text.replace(
+        "size_t delta = (char*)s2 - (char*)s1;",
+        "uintptr_t delta = (uintptr_t) s2 - (uintptr_t) s1;",
+    )
+    file.write_text(text)
+if ".LL0%=" in file.read_text():
+    raise SystemExit("zend_string.c 局部汇编标签仍存在")
+if "uintptr_t delta = (uintptr_t) s2 - (uintptr_t) s1;" not in file.read_text():
+    raise SystemExit("zend_string.c delta 指针类型转换缺失")
+PY
+''']
+cwd = "{src}"
+timeout_secs = 120
+
+[[build.steps]]
 label = "编译"
 program = "make"
 args = ["?if:jobs:-j{jobs}"]
