@@ -210,14 +210,16 @@ if [ "${icu_major:-0}" -ge 74 ] 2>/dev/null; then
   sed -i.bak 's/^CXXFLAGS_CLEAN =/CXXFLAGS_CLEAN = -std=gnu++17/' Makefile
   grep -Fq 'CXXFLAGS_CLEAN = -std=gnu++17' Makefile
   # PHP 8.0 的源文件级 CXX 标志排在 CXXFLAGS_CLEAN 之后，会把源 flags 里的 -std=c++11 覆盖回来；
-  # configure 已生成 Makefile.objects 规则，统一把 C++11/0x 升级为 gnu++17
-  if [ -f Makefile.objects ]; then
-    sed -i.bak -E 's/-std=(c|gnu)\+\+(11|0x)/-std=gnu++17/g' Makefile.objects
-    if grep -Eq -- '-std=(c|gnu)\+\+(11|0x)' Makefile.objects; then
-      echo "Makefile.objects 仍含旧 C++ 标准" >&2
-      exit 1
+  # configure 把 Makefile.objects 内容复制进根 Makefile，两者都要升级为 gnu++17
+  for make_file in Makefile Makefile.objects; do
+    if [ -f "$make_file" ]; then
+      sed -i.bak -E 's/-std=(c|gnu)\+\+(11|0x)/-std=gnu++17/g' "$make_file"
+      if grep -Eq -- '-std=(c|gnu)\+\+(11|0x)' "$make_file"; then
+        echo "$make_file 仍含旧 C++ 标准" >&2
+        exit 1
+      fi
     fi
-  fi
+  done
 fi
 ''']
 cwd = "{src}"
@@ -403,11 +405,36 @@ if is_php5 or version.startswith("7.0."):
             raise SystemExit("register 关键字未清理：" + header)
 
 if parts[0] == "7" and int(parts[1]) < 4:
-    # PHP 7.0-7.3 pdo_pgsql 仍按旧 zend_ulong *len 实现，PDO 回调 typedef 已改 size_t *len；
+    # PHP 7.0-7.3 各 PDO 驱动仍按旧 zend_ulong *len 实现，PDO 回调 typedef 已改 size_t *len；
     # macOS 上 uint64_t (unsigned long long) 与 size_t (unsigned long) 不同导致函数指针不兼容
-    patch("ext/pdo_pgsql/pgsql_statement.c",
-          "static int pgsql_stmt_get_col(pdo_stmt_t *stmt, int colno, char **ptr, zend_ulong *len, int *caller_frees )",
-          "static int pgsql_stmt_get_col(pdo_stmt_t *stmt, int colno, char **ptr, size_t *len, int *caller_frees )")
+    for driver in (
+        "ext/pdo_pgsql/pgsql_statement.c",
+        "ext/pdo_sqlite/sqlite_statement.c",
+        "ext/pdo_odbc/odbc_stmt.c",
+        "ext/pdo_dblib/dblib_stmt.c",
+        "ext/pdo_firebird/firebird_statement.c",
+    ):
+        driver_file = Path(driver)
+        if not driver_file.exists():
+            continue
+        driver_text = driver_file.read_text()
+        if "zend_ulong *len" in driver_text:
+            driver_file.write_text(driver_text.replace("zend_ulong *len", "size_t *len"))
+    pgsql_file = Path("ext/pdo_pgsql/pgsql_statement.c")
+    if pgsql_file.exists() and "zend_ulong *len" in pgsql_file.read_text():
+        raise SystemExit("pdo_pgsql len 类型未修正")
+
+if is_php5 or (parts[0] == "7" and int(parts[1]) <= 1):
+    # PHP 5.6-7.1 bundled libzip mkstemp.c 调用 getpid 未包含 <unistd.h>（7.2+ 上游已补）
+    zip_mkstemp = Path("ext/zip/lib/mkstemp.c")
+    if zip_mkstemp.exists():
+        zip_text = zip_mkstemp.read_text()
+        if "#include <unistd.h>" not in zip_text:
+            old_inc = "#include <stdlib.h>\n\n#ifndef O_BINARY"
+            new_inc = "#include <stdlib.h>\n#include <unistd.h>\n\n#ifndef O_BINARY"
+            if old_inc not in zip_text:
+                raise SystemExit("补丁上下文未匹配：ext/zip/lib/mkstemp.c")
+            zip_mkstemp.write_text(zip_text.replace(old_inc, new_inc, 1))
 
 if is_php5:
     # PHP 5.6 mbstring UTF-8 mobile 文件漏了 mbfl_filt_put_invalid_char 原型（定义在 mbfilter_utf8.c）

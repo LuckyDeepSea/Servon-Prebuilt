@@ -104,10 +104,11 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   且 PHP <7.4（5.x / 7.0–7.3）external libgd 的 XPM 只保留 bundled GD 的 `X11/xpm.h` 与 `XpmLibraryVersion()` 查询（同 PHP 7.4，external libgd 不保证链接 libXpm），
   gd_compat.c 在无 bundled `jpeglib.h` 时不强依赖该头文件（用 `JPEG_LIB_VERSION=0` 兜底版本展示）；PHP 7.0–7.3 的 gd.c/gd_compat.c 同 PHP 5 一起套用这些补丁；
   PHP 5.6 / 7.0 的 Zend/main 头文件清理 C++17 已移除的 `register` 存储类（含 `Zend/zend_string.h`；ICU 74+ 强制 intl 用 `-std=gnu++17`；PHP 7.1+ 上游已清理）；
-  PHP 8.0 在 `Makefile.objects` 的 intl 源级 `-std=c++11` 排在 `CXXFLAGS_CLEAN` 之后，ICU 74+ 时统一升级为 `-std=gnu++17`；
+  PHP 8.0 在 `Makefile`（由 configure 复制 Makefile.objects 规则）的 intl 源级 `-std=c++11` 排在 `CXXFLAGS_CLEAN` 之后，ICU 74+ 时同步把根 `Makefile` 与 `Makefile.objects` 中的 `-std=(c|gnu)++(11|0x)` 升级为 `-std=gnu++17`；
   PHP 5.6 / 7.0 / 7.1 的旧 configure sprintf 测试因 Clang 16+ 隐式 int 误判 broken，步骤把生成的 `main/php_config.h` 中 `ZEND_BROKEN_SPRINTF` 改回 0（避免 C++ 跨 `extern "C"` 重复声明 `zend_sprintf`）；
-  PHP 7.0–7.3 `ext/pdo_pgsql/pgsql_statement.c` 的 get_col 回调 `zend_ulong *len` 同步为 PDO typedef 的 `size_t *len`；
+  PHP 7.0–7.3 各 PDO 驱动（pdo_pgsql / pdo_sqlite / pdo_odbc / pdo_dblib / pdo_firebird）的 get_col 回调 `zend_ulong *len` 同步为 PDO typedef 的 `size_t *len`；
   PHP 5.6 `ext/mbstring/libmbfl/filters/mbfilter_utf8_mobile.c` 补 `mbfl_filt_put_invalid_char` 原型（定义在 `mbfilter_utf8.c`，Clang 16+ 拒绝隐式声明）；
+  PHP 5.6–7.1 bundled libzip `ext/zip/lib/mkstemp.c` 补 `#include <unistd.h>`（调用 `getpid` 缺声明，7.2+ 上游已补）；
   PHP 5.6 / 7.0 的 `ext/dom/dom_iterators.c` 按 `LIBXML_VERSION >= 20908` 给 `itemHashScanner` 的 `xmlChar *name` 补 `const` 分支（libxml2 2.9.8+ 的 `xmlHashScanner` 要求 `const xmlChar *`，同 PHP 7.4）；
   PHP 5.6 bundled libmagic 的 `ext/fileinfo/libmagic/funcs.c` 中 PHP 专用 `file_replace()` 缺返回类型（Clang 16+ 禁止隐式 int），与 PHP 7.4 一致补 `protected int`；
   PHP 7.3–7.4 / 8.0 的 `Zend/zend_string.c` x86_64/i386 内联汇编改用 GNU 数字本地标签并把 `delta` 改为 `uintptr_t`（Xcode 16 Clang 在 Mach-O 下合并非本地 `.LL` 符号会导致 PHP CLI 启动/生成 `phar.php` 段错误，MacPorts #70987 / php-src #16168）；
