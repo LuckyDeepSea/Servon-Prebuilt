@@ -64,3 +64,4 @@ jobs:
         with:
           token: ${{ github.token }}
           base_url: ${{ env.RELEASE_BASE_URL }}
+          signing_key: ${{ secrets.PREBUILT_INDEX_SIGNING_KEY }}

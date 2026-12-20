@@ -8,6 +8,9 @@ inputs:
   base_url:
     description: 产物下载地址前缀（发布后校验用）
     required: true
+  signing_key:
+    description: Ed25519 索引签名私钥（32 字节 seed 的 base64；来自 Actions secret）
+    required: true
 
 runs:
   using: composite
@@ -59,6 +62,12 @@ runs:
           node packaging/merge-index.mjs
         fi
 
+    - name: 签名索引（Ed25519）
+      shell: bash
+      env:
+        PREBUILT_INDEX_SIGNING_KEY: ${{ inputs.signing_key }}
+      run: node packaging/sign-index.mjs index.json index.json.sig
+
     - name: 发布到 Release
       shell: bash
       env:
@@ -77,10 +86,11 @@ runs:
           gh release create prebuilt --title "Servon 预编译包" --notes "自动构建的免编译安装包与版本索引"
         fi
 
-        # 先传产物、最后传索引：中途失败时不会发布一个指向缺失产物的索引（用户会拿到 404）。
+        # 先传产物、最后传索引与签名：中途失败时不会发布一个指向缺失产物的索引（用户会拿到 404）。
         # 代价是重建同平台产物时，短暂窗口内旧索引的 sha256 与新文件不符——比重建少见得多。
         gh release upload prebuilt "${FILES[@]}" --clobber
         gh release upload prebuilt index.json --clobber
+        gh release upload prebuilt index.json.sig --clobber
 
     - name: 发布后校验（确保 Servon 真能装上）
       shell: bash

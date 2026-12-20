@@ -29,6 +29,7 @@ git commit -am "chore: 同步清单快照"
 dist/
   redis-8.12.2-macos-x86_64.tar.gz      # 解压即用，bin/ 布局与清单 bin 角色一致
   index.json                             # Servon「自定义版本源（JSON 索引）」格式
+  index.json.sig                         # index.json 原始字节的 Ed25519 签名（base64）
 ```
 
 索引里的每个产物都带 `sha256` 与 `skip_build: true`，Servon 会按免编译安装并校验。
@@ -169,7 +170,8 @@ gh run download <RUN_ID> -p 'prebuilt-*' -D assets   # 每个 artifact 一个目
 gh release download prebuilt -p index.json -D existing   # 首次发布才加 --allow-missing-existing
 node packaging/merge-index.mjs                        # 与 workflow 同一份合并逻辑（缺历史索引默认失败）
 gh release upload prebuilt assets/*/*.tar.gz --clobber
-gh release upload prebuilt index.json --clobber
+PREBUILT_INDEX_SIGNING_KEY='<32 字节 seed base64>' node packaging/sign-index.mjs index.json index.json.sig
+gh release upload prebuilt index.json index.json.sig --clobber
 ```
 
 ## 发布后校验（`verify.mjs`）
@@ -333,7 +335,9 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 7. **发布**（`.github/actions/publish`，发布 job 与「补发产物」workflow 共用）：
    拉取已发布索引 → `merge-index.mjs` 合并（同服务同版本的同平台产物会被替换，其余平台保留；
    `status` 只在非 `stable` 时覆盖，避免把历史 `latest` 降级）
-   → **先传产物、最后传索引**（中途失败不会发布指向缺失产物的索引）→ `verify.mjs` 端到端校验。
+   → `sign-index.mjs` 用 Actions secret `PREBUILT_INDEX_SIGNING_KEY`（32 字节 Ed25519 seed 的
+   base64）给 `index.json` 原始字节签名生成 `index.json.sig`（base64 裸 64 字节签名）
+   → **先传产物、最后传索引与签名**（中途失败不会发布指向缺失产物的索引）→ `verify.mjs` 端到端校验。
    一个产物都没有时不上传，避免用「只剩本轮」的索引覆盖已发布索引。
 
    **历史索引结构不合法时 `merge-index.mjs` 直接抛错**（`services` 缺失、为数组、某服务的版本列表
@@ -345,8 +349,10 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 
 ## 在 Servon 里使用
 
-设置 → **自定义版本源（JSON 索引）** → 添加 `index.json` 的 URL → 「刷新版本源」。
-之后该服务的版本会带上免编译产物，安装时按官方包校验 sha256。
+Servon 默认预置版本源「**Servon 官方预编译源**」：`index.json` 的 URL 与 Ed25519 公钥
+`DQUYN/YTAIQbBsndmoVg5OsykpgGfv6DeomumEl0cGU=`；安装后点「刷新版本源」即可。
+若在设置 → **自定义版本源（JSON 索引）** 中被删除，也可点「添加版本源」重新填写同一 URL 与公钥；
+之后该服务的版本会带上免编译产物，安装时按官方包校验 sha256 与索引签名。
 
 > 远程索引里的显式产物在 Servon 端一律按**免编译**处理（不会拿预编译包去跑 `build.steps`）。
 
