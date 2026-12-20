@@ -114,7 +114,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   PHP 5.6 bundled libmagic 的 `ext/fileinfo/libmagic/funcs.c` 中 PHP 专用 `file_replace()` 缺返回类型（Clang 16+ 禁止隐式 int），与 PHP 7.4 一致补 `protected int`；
   PHP 7.3–7.4 / 8.0 的 `Zend/zend_string.c` x86_64/i386 内联汇编改用 GNU 数字本地标签并把 `delta` 改为 `uintptr_t`（Xcode 16 Clang 在 Mach-O 下合并非本地 `.LL` 符号会导致 PHP CLI 启动/生成 `phar.php` 段错误，MacPorts #70987 / php-src #16168）；
   macOS 上 PHP <8.2 的旧 bundled PCRE/PCRE2 sljit 补 `<libkern/OSCacheControl.h>` 声明 `sys_icache_invalidate`（Clang 16+ 拒绝隐式声明）；
-  PHP 全版本在 macOS configure 额外传 `LIBS=-lresolv`（SDK `<resolv.h>` 把 `dn_expand`/`dn_skipname`/`res_init` 宏映射到 libresolv 的 `res_9_*`，configure 符号探测在 libSystem 找到旧名而不会自动加 `-lresolv`）；
+  PHP 全版本在 macOS configure 额外传 `LIBS=-lresolv`（SDK `<resolv.h>` 把 `dn_expand`/`dn_skipname`/`res_init` 宏映射到 libresolv 的 `res_9_*`，configure 符号探测在 libSystem 找到旧名而不会自动加 `-lresolv`）；探测到 brew `libiconv` 时改为 `LIBS=-L{iconv_prefix}/lib -liconv -lresolv`（PHP 5.6–7.3 旧 iconv configure 只把 libiconv 路径写入扩展共享库变量，静态 CLI 链接缺 `_libiconv*` 符号）；
   占位符展开（`common.mjs::expandVars`）只替换已知变量并原样保留未知 `{...}`/shell `${...}`/C 花括号，与 Servon 端
   `expand_with` 一致；`config.log` 摘要仅对本次 configure 更新且处于最后一个失败检查块内提取
   `Undefined symbols` / `AC_TRY_RUN` 失败（`program exited with status`）附近的运行时错误原文；
