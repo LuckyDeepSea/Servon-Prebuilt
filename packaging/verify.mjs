@@ -109,11 +109,12 @@ const fresh = [];
 for (const dir of existsSync('assets') ? readdirSync('assets') : []) {
   const file = join('assets', dir, 'index.json');
   if (!existsSync(file)) continue;
-  const data = JSON.parse(readFileSync(file, 'utf8'));
+  let data;
   try {
+    data = JSON.parse(readFileSync(file, 'utf8'));
     validateIndexData(data, file);
   } catch (error) {
-    failures.push(`本轮产物索引校验失败：${error.message}`);
+    failures.push(`本轮产物索引校验失败（${file}）：${error.message}`);
     continue;
   }
   for (const [service, versions] of Object.entries(data.services)) {
@@ -145,7 +146,9 @@ if (BASE_URL) {
 }
 
 // 本地发布产物（publish job 刚生成并上传的索引）同样必须结构合法且签名正确
-if (existsSync('index.json')) {
+if (!existsSync('index.json')) {
+  failures.push('缺少本地 index.json（发布前未合并索引）');
+} else {
   const localBytes = readFileSync('index.json');
   try {
     validateIndexData(JSON.parse(localBytes.toString('utf8')), 'index.json');

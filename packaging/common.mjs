@@ -437,10 +437,23 @@ export function validateIndexData(data, label = '索引') {
           }
         }
       }
-      const artifacts = entry.artifacts ?? [];
-      if (!Array.isArray(artifacts)) {
+      if (entry.artifacts === null) {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 artifacts 不能为 null`);
+      }
+      if (entry.artifacts !== undefined && !Array.isArray(entry.artifacts)) {
         throw new Error(`${label} 中 ${service} ${entry.version} 的 artifacts 不是数组`);
       }
+      const allowedStatus = ['latest', 'active', 'lts', 'stable', 'beta', 'deprecated', 'eol'];
+      if (entry.status !== undefined && !allowedStatus.includes(entry.status)) {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 status 非法：${entry.status}`);
+      }
+      if (entry.vars !== undefined && (!entry.vars || typeof entry.vars !== 'object' || Array.isArray(entry.vars) || Object.values(entry.vars).some((v) => typeof v !== 'string'))) {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 vars 非法`);
+      }
+      if (entry.exclude !== undefined && (!Array.isArray(entry.exclude) || entry.exclude.some((v) => typeof v !== 'string'))) {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 exclude 非法`);
+      }
+      const artifacts = entry.artifacts ?? [];
       const seenPlatforms = new Set();
       for (const artifact of artifacts) {
         const valid =
@@ -459,6 +472,18 @@ export function validateIndexData(data, label = '索引') {
           throw new Error(
             `${label} 中 ${service} ${entry.version} 的产物字段不完整或不合法（os/arch/url/sha256）`,
           );
+        }
+        if (artifact.archive !== undefined && artifact.archive !== null && !['tar.gz', 'tar.xz', 'zip', 'none'].includes(artifact.archive)) {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 artifact.archive 非法：${artifact.archive}`);
+        }
+        if (artifact.strip_components !== undefined && (!Number.isInteger(artifact.strip_components) || artifact.strip_components < 0)) {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 strip_components 非法`);
+        }
+        if (artifact.file_name !== undefined && artifact.file_name !== null && !isSafePathComponent(artifact.file_name)) {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 file_name 非法：${artifact.file_name}`);
+        }
+        if (artifact.bin !== undefined && (!artifact.bin || typeof artifact.bin !== 'object' || Array.isArray(artifact.bin))) {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 artifact.bin 必须是对象`);
         }
         const platform = `${artifact.os}-${artifact.arch}`;
         if (seenPlatforms.has(platform)) {
