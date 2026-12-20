@@ -109,6 +109,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   PHP 7.0–7.3 各 PDO 驱动（pdo_pgsql / pdo_sqlite / pdo_odbc / pdo_dblib / pdo_firebird）的 get_col 回调 `zend_ulong *len` 同步为 PDO typedef 的 `size_t *len`；
   PHP 5.6 `ext/mbstring/libmbfl/filters/mbfilter_utf8_mobile.c` 补 `mbfl_filt_put_invalid_char` 原型（定义在 `mbfilter_utf8.c`，Clang 16+ 拒绝隐式声明）；
   PHP 5.6–7.1 bundled libzip `ext/zip/lib/mkstemp.c` 补 `#include <unistd.h>`（调用 `getpid` 缺声明，7.2+ 上游已补）；
+  macOS 上 PHP 5.6–7.3 的旧 configure `readdir_r` 检测程序误判 old-style（7.3 误写 `close(dir)` 被 Clang 16+ 报 int 转换错误，更早缺隐式 `int main`/`exit` 原型），强制生成的 `main/php_config.h` 定义 `HAVE_POSIX_READDIR_R 1`（使用系统 POSIX `readdir_r`）；
   PHP 5.6 / 7.0 的 `ext/dom/dom_iterators.c` 按 `LIBXML_VERSION >= 20908` 给 `itemHashScanner` 的 `xmlChar *name` 补 `const` 分支（libxml2 2.9.8+ 的 `xmlHashScanner` 要求 `const xmlChar *`，同 PHP 7.4）；
   PHP 5.6 bundled libmagic 的 `ext/fileinfo/libmagic/funcs.c` 中 PHP 专用 `file_replace()` 缺返回类型（Clang 16+ 禁止隐式 int），与 PHP 7.4 一致补 `protected int`；
   PHP 7.3–7.4 / 8.0 的 `Zend/zend_string.c` x86_64/i386 内联汇编改用 GNU 数字本地标签并把 `delta` 改为 `uintptr_t`（Xcode 16 Clang 在 Mach-O 下合并非本地 `.LL` 符号会导致 PHP CLI 启动/生成 `phar.php` 段错误，MacPorts #70987 / php-src #16168）；

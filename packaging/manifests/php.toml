@@ -275,6 +275,20 @@ def patch(path, old, new):
         raise SystemExit("补丁上下文未匹配：" + path)
     file.write_text(text.replace(old, new, 1))
 
+if sys.platform == "darwin" and (is_php5 or (parts[0] == "7" and int(parts[1]) < 4)):
+    # 旧 configure 的 readdir_r 检测程序写错 close(dir)/缺 stdio，Clang 16+ 编译失败被误判
+    # 为 old-style → 禁用 POSIX 分支；强制启用系统 POSIX readdir_r（7.4 上游已修检测）
+    php_config = Path("main/php_config.h")
+    if php_config.exists():
+        config_text = php_config.read_text()
+        if "#define HAVE_POSIX_READDIR_R 1" not in config_text:
+            undef = "/* #undef HAVE_POSIX_READDIR_R */"
+            if undef in config_text:
+                config_text = config_text.replace(undef, "#define HAVE_POSIX_READDIR_R 1", 1)
+            else:
+                config_text = config_text.rstrip("\n") + "\n#define HAVE_POSIX_READDIR_R 1\n"
+            php_config.write_text(config_text)
+
 # libxml2 2.12+ 接口/头文件兼容（PHP 5.x / 7.x / 8.0 共用）
 patch("ext/dom/document.c",
       "#include <libxml/SAX.h>\n",
