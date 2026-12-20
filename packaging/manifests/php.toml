@@ -136,10 +136,12 @@ args = [
   "?if:iconv_prefix:--with-iconv={iconv_prefix}",
   # macOS SDK <resolv.h> 把 dn_expand/dn_skipname/res_init 宏映射到 libresolv 的 res_9_*，
   # 但 configure 的符号探测在 libSystem 找到旧名而不会加 -lresolv；显式注入 LIBS（最终并入 EXTRA_LIBS）。
-  # PHP 5.6-7.3 的旧 iconv configure 只把 brew libiconv 路径写进 iconv 扩展共享库变量，
-  # 静态链接 CLI 时找不到对应 -L/opt/homebrew/opt/libiconv/lib；LIBS 前置路径与 -liconv 一并解决
-  "?if:macos&&iconv_prefix:LIBS=-L{iconv_prefix}/lib -liconv -lresolv",
-  "?if:macos&&!iconv_prefix:LIBS=-lresolv",
+  # PHP 5.6-7.3 旧 iconv 静态 CLI 链接缺 _libiconv*；链接命令首部 LDFLAGS 带 SDK usr/lib，
+  # 只加 -L/opt/homebrew/opt/libiconv/lib -liconv 仍会优先命中系统 libiconv.tbd（无 libiconv* 符号），
+  # 因此直接引用 brew libiconv.dylib 绝对路径
+  "?if:macos&&ver<7.4&&iconv_prefix:LIBS={iconv_prefix}/lib/libiconv.dylib -lresolv",
+  "?if:macos&&ver<7.4&&!iconv_prefix:LIBS=-lresolv",
+  "?if:macos&&ver>=7.4:LIBS=-lresolv",
 ]
 # external libgd 需要翻转常量宏（部分 libgd 头文件未导出 GD_FLIP_*）；bundled libgd 兼容；
 # ICU 68+ 默认不再导出 TRUE/FALSE，且旧 PHP 依赖 ICU 类注入全局命名空间（{platform_cflags} 含 U_USING_ICU_NAMESPACE=1）
