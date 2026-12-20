@@ -1,5 +1,6 @@
 /** plan.mjs / build.mjs 共用：参数解析、清单目录解析、正则与版本比较。 */
 import { existsSync } from 'node:fs';
+import { createPublicKey, verify as verifySignature } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -353,4 +354,141 @@ export function parseMachO(buf) {
     found = true;
   }
   return found ? { deps: [...deps], rpaths: [...rpaths] } : null;
+}
+
+
+// ---------------------------------------------------------------- 索引校验（构建 / 合并 / 发布共用）
+
+/** 与消费侧 `is_safe_version` 一致的版本标识规则。 */
+export function isSafeVersion(value) {
+  return (
+    typeof value === 'string' &&
+    /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(value) &&
+    !value.includes('..')
+  );
+}
+
+/** 单段路径组件跨平台安全（拒绝 `..`、路径分隔符、控制字符、Windows 保留名与尾随点/空格）。 */
+export function isSafePathComponent(part) {
+  if (typeof part !== 'string' || part.length === 0 || part.length > 255) return false;
+  if (part === '.' || part === '..' || part.includes('..')) return false;
+  if (/[\\/:\0]/.test(part) || /[\x00-\x1f\x7f]/.test(part)) return false;
+  if (part.endsWith('.') || part.endsWith(' ')) return false;
+  const stem = part.split('.')[0].toUpperCase();
+  return !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(stem);
+}
+
+/** 归档内相对路径：非空、非绝对路径，逐段跨平台安全。 */
+export function isSafeRelativePath(value) {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    !value.startsWith('/') &&
+    !value.includes('\\') &&
+    value.split('/').every(isSafePathComponent)
+  );
+}
+
+/**
+ * 校验完整版本索引（已发布历史索引与本轮产物索引共用）。
+ * 只接受当前索引 schema，不保留旧格式 / 兼容分支。
+ */
+export function validateIndexData(data, label = '索引') {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error(`${label} 结构异常（不是对象）`);
+  }
+  if (data.schema !== 1) {
+    throw new Error(`${label} schema 必须为 1（实际：${data.schema}）`);
+  }
+  const services = data.services;
+  if (!services || typeof services !== 'object' || Array.isArray(services)) {
+    throw new Error(`${label} 结构异常（services 必须是对象）`);
+  }
+  let artifactCount = 0;
+  for (const [service, versions] of Object.entries(services)) {
+    if (!/^[a-z0-9_-]{1,32}$/.test(service)) {
+      throw new Error(`${label} 包含非法服务 id：${service}`);
+    }
+    if (!Array.isArray(versions)) {
+      throw new Error(`${label} 中 ${service} 的版本列表不是数组`);
+    }
+    const seenVersions = new Set();
+    for (const entry of versions) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`${label} 中 ${service} 存在非对象版本条目`);
+      }
+      if (!isSafeVersion(entry.version)) {
+        throw new Error(`${label} 中 ${service} 含非法版本号：${entry.version}`);
+      }
+      if (seenVersions.has(entry.version)) {
+        throw new Error(`${label} 中 ${service} 版本重复：${entry.version}`);
+      }
+      seenVersions.add(entry.version);
+      if (entry.sha256 !== undefined && entry.sha256 !== null && !/^[a-fA-F0-9]{64}$/.test(entry.sha256)) {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 sha256 非法`);
+      }
+      if (entry.bin !== undefined) {
+        if (!entry.bin || typeof entry.bin !== 'object' || Array.isArray(entry.bin)) {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 bin 映射非法`);
+        }
+        for (const [role, relative] of Object.entries(entry.bin)) {
+          if (!role || !isSafeRelativePath(relative)) {
+            throw new Error(`${label} 中 ${service} ${entry.version} 的 bin 路径非法：${role}=${relative}`);
+          }
+        }
+      }
+      const artifacts = entry.artifacts ?? [];
+      if (!Array.isArray(artifacts)) {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 artifacts 不是数组`);
+      }
+      const seenPlatforms = new Set();
+      for (const artifact of artifacts) {
+        const valid =
+          artifact &&
+          typeof artifact === 'object' &&
+          ['macos', 'linux', 'windows'].includes(artifact.os) &&
+          ['x86_64', 'aarch64'].includes(artifact.arch) &&
+          typeof artifact.url === 'string' &&
+          /^https?:\/\//.test(artifact.url) &&
+          typeof artifact.sha256 === 'string' &&
+          /^[a-fA-F0-9]{64}$/.test(artifact.sha256) &&
+          (artifact.checksum_url === undefined ||
+            artifact.checksum_url === null ||
+            (typeof artifact.checksum_url === 'string' && /^https?:\/\//.test(artifact.checksum_url)));
+        if (!valid) {
+          throw new Error(
+            `${label} 中 ${service} ${entry.version} 的产物字段不完整或不合法（os/arch/url/sha256）`,
+          );
+        }
+        const platform = `${artifact.os}-${artifact.arch}`;
+        if (seenPlatforms.has(platform)) {
+          throw new Error(`${label} 中 ${service} ${entry.version} 重复平台产物：${platform}`);
+        }
+        seenPlatforms.add(platform);
+        for (const [role, b] of Object.entries(artifact.bin ?? {})) {
+          if (!role || !isSafeRelativePath(b)) {
+            throw new Error(
+              `${label} 中 ${service} ${entry.version} ${platform} 的 bin 路径非法：${role}=${b}`,
+            );
+          }
+        }
+        artifactCount += 1;
+      }
+    }
+  }
+  return artifactCount;
+}
+
+/** 索引签名默认公钥（应用默认源预置同一把 Ed25519 公钥）。 */
+export const INDEX_PUBLIC_KEY = 'DQUYN/YTAIQbBsndmoVg5OsykpgGfv6DeomumEl0cGU=';
+
+/** 校验 `index.json` 原始字节的 Ed25519 裸签名（base64 64 字节）。 */
+export function verifyIndexSignature(indexBytes, signatureBase64, publicKeyBase64 = INDEX_PUBLIC_KEY) {
+  const rawKey = Buffer.from(String(publicKeyBase64).trim(), 'base64');
+  if (rawKey.length !== 32) return false;
+  const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), rawKey]);
+  const key = createPublicKey({ key: spki, format: 'der', type: 'spki' });
+  const signature = Buffer.from(String(signatureBase64).trim(), 'base64');
+  if (signature.length !== 64) return false;
+  return verifySignature(null, indexBytes, key, signature);
 }
