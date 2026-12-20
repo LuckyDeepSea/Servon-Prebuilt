@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseArgs } from './common.mjs';
+import { parseArgs, validateIndexData } from './common.mjs';
 
 const args = parseArgs();
 const assetsDir = args.assets ?? 'assets';
@@ -24,25 +24,10 @@ const merged = { schema: 1, updated_at: new Date().toISOString(), services: {} }
 // 1) 先放已发布的
 if (existsSync(existing)) {
   const old = JSON.parse(readFileSync(existing, 'utf8'));
-  // 结构校验：历史索引若是空文件 / 半截 JSON / 旧格式，静默当成「空索引」继续合并
-  // 会把历史产物一次性抹掉（发布不可逆）。这里直接失败，让人修好再发。
-  const servicesOk =
-    old &&
-    typeof old === 'object' &&
-    old.services &&
-    typeof old.services === 'object' &&
-    !Array.isArray(old.services);
-  if (!servicesOk) {
-    // 历史索引结构异常时直接失败：静默当成空索引会把已发布产物一次性抹掉
-    throw new Error(
-      `${existing} 结构异常（services 必须是对象，实际为 ${Array.isArray(old?.services) ? 'array' : typeof old?.services}），` +
-        '拒绝用它合并以免覆盖历史索引',
-    );
-  }
-  for (const [service, versions] of Object.entries(old.services ?? {})) {
-    if (!Array.isArray(versions)) {
-      throw new Error(`${existing} 中 ${service} 的版本列表不是数组，拒绝合并`);
-    }
+  // 历史索引与本轮索引都按同一规则全量校验（含历史条目）：结构异常时直接失败，
+  // 不能静默当成空索引覆盖历史产物，也不能让坏条目继续发布。
+  validateIndexData(old, existing);
+  for (const [service, versions] of Object.entries(old.services)) {
     merged.services[service] = JSON.parse(JSON.stringify(versions));
   }
 } else if (args['allow-missing-existing']) {
@@ -71,32 +56,9 @@ if (existsSync(assetsDir)) {
       continue;
     }
     const data = JSON.parse(readFileSync(file, 'utf8'));
-    if (!data || typeof data !== 'object' || !data.services || typeof data.services !== 'object' || Array.isArray(data.services)) {
-      throw new Error(`本轮索引结构异常（缺少 services 对象）：${file}`);
-    }
+    validateIndexData(data, file);
     for (const [service, versions] of Object.entries(data.services)) {
-      if (!Array.isArray(versions)) throw new Error(`本轮索引 ${file} 中 ${service} 的版本列表不是数组`);
       const list = (merged.services[service] ??= []);
-      for (const entry of versions) {
-        if (!entry || typeof entry.version !== 'string' || !Array.isArray(entry.artifacts ?? [])) {
-          throw new Error(`本轮索引 ${file} 中 ${service} 的版本条目结构异常`);
-        }
-        for (const artifact of entry.artifacts ?? []) {
-          const valid =
-            artifact &&
-            typeof artifact.os === 'string' &&
-            typeof artifact.arch === 'string' &&
-            ['macos', 'linux', 'windows'].includes(artifact.os) &&
-            ['x86_64', 'aarch64'].includes(artifact.arch) &&
-            typeof artifact.url === 'string' &&
-            /^https?:\/\//.test(artifact.url) &&
-            typeof artifact.sha256 === 'string' &&
-            /^[a-fA-F0-9]{64}$/.test(artifact.sha256);
-          if (!valid) {
-            throw new Error(`本轮索引 ${file} 中 ${service} ${entry.version} 的产物字段不完整或不合法`);
-          }
-        }
-      }
       for (const entry of versions) {
         const hit = list.find((item) => item.version === entry.version);
         if (!hit) {

@@ -178,7 +178,9 @@ gh release upload prebuilt index.json index.json.sig --clobber
 
 publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能装上：
 
-1. **索引可匿名下载**——仓库是私有的话 Servon 拉不到，这里会直接暴露；
+1. **索引可匿名下载且结构与签名合法**——仓库是私有的话 Servon 拉不到，这里会直接暴露；
+   本地与发布后的 `index.json` 都按 `common.mjs::validateIndexData` 全量校验（版本号、bin 路径、平台/URL/sha256），
+   并用内置 Ed25519 公钥校验 `index.json.sig`；
 2. **sha256 与索引一致**——防上传损坏 / 覆盖错位；索引缺少合法的 64 位 sha256 直接失败；
 3. **归档内包含清单声明的每个 bin 角色**——防角色路径错导致「装完找不到可执行文件」；
 4. **依赖自足**（解开归档静态检查，**在 ubuntu publish 上对两个平台都有效**）——

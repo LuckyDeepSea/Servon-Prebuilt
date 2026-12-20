@@ -24,7 +24,13 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { isCoreSystemLib, isMacosSystemLib, parseMachO } from './common.mjs';
+import {
+  isCoreSystemLib,
+  isMacosSystemLib,
+  parseMachO,
+  validateIndexData,
+  verifyIndexSignature,
+} from './common.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -48,15 +54,42 @@ const publishedArtifacts = new Map();
 
 // ---------- 1) 索引可匿名访问 ----------
 if (BASE_URL) {
+  let text = null;
   try {
-    const text = execFileSync('curl', ['-fsSL', '--retry', '3', '--max-time', '120', `${BASE_URL}/index.json`], {
+    text = execFileSync('curl', ['-fsSL', '--retry', '3', '--max-time', '120', `${BASE_URL}/index.json`], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });
-    const published = JSON.parse(text);
-    const services = Object.keys(published.services ?? {});
-    for (const [service, versions] of Object.entries(published.services ?? {})) {
-      for (const entry of versions ?? []) {
+  } catch (error) {
+    failures.push(`索引无法匿名下载（${BASE_URL}/index.json）：${String(error.message).split('\n')[0]}`);
+  }
+  let published = null;
+  if (text !== null) {
+    try {
+      published = JSON.parse(text);
+      validateIndexData(published, `${BASE_URL}/index.json`);
+    } catch (error) {
+      failures.push(`已发布索引结构非法（${BASE_URL}/index.json）：${String(error.message).split('\n')[0]}`);
+      published = null;
+    }
+  }
+  if (published !== null) {
+    // 索引必须带有效 Ed25519 签名（应用默认源会校验 `<url>.sig`）；下载失败与验签失败分开报
+    let sigText = null;
+    try {
+      sigText = execFileSync('curl', ['-fsSL', '--retry', '3', '--max-time', '120', `${BASE_URL}/index.json.sig`], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024,
+      });
+    } catch (error) {
+      failures.push(`索引签名无法匿名下载（${BASE_URL}/index.json.sig）：${String(error.message).split('\n')[0]}`);
+    }
+    if (sigText !== null && !verifyIndexSignature(Buffer.from(text), sigText)) {
+      failures.push('已发布索引的 Ed25519 签名校验失败');
+    }
+    const services = Object.keys(published.services);
+    for (const [service, versions] of Object.entries(published.services)) {
+      for (const entry of versions) {
         for (const artifact of entry.artifacts ?? []) {
           publishedArtifacts.set(
             `${service}\0${entry.version}\0${artifact.os}\0${artifact.arch}`,
@@ -66,8 +99,6 @@ if (BASE_URL) {
       }
     }
     notes.push(`索引可匿名下载，含 ${services.length} 个服务：${services.join(', ')}`);
-  } catch (error) {
-    failures.push(`索引无法匿名下载（${BASE_URL}/index.json）：${error.message.split('\n')[0]}`);
   }
 } else {
   notes.push('未提供 BASE_URL，跳过索引匿名访问校验');
@@ -79,7 +110,13 @@ for (const dir of existsSync('assets') ? readdirSync('assets') : []) {
   const file = join('assets', dir, 'index.json');
   if (!existsSync(file)) continue;
   const data = JSON.parse(readFileSync(file, 'utf8'));
-  for (const [service, versions] of Object.entries(data.services ?? {})) {
+  try {
+    validateIndexData(data, file);
+  } catch (error) {
+    failures.push(`本轮产物索引校验失败：${error.message}`);
+    continue;
+  }
+  for (const [service, versions] of Object.entries(data.services)) {
     for (const entry of versions) {
       for (const artifact of entry.artifacts ?? []) {
         fresh.push({ service, version: entry.version, artifact });
@@ -104,6 +141,22 @@ if (BASE_URL) {
         `已发布索引与本轮产物不一致：${service} ${version} ${artifact.os}-${artifact.arch}`,
       );
     }
+  }
+}
+
+// 本地发布产物（publish job 刚生成并上传的索引）同样必须结构合法且签名正确
+if (existsSync('index.json')) {
+  const localBytes = readFileSync('index.json');
+  try {
+    validateIndexData(JSON.parse(localBytes.toString('utf8')), 'index.json');
+  } catch (error) {
+    failures.push(`本地 index.json 校验失败：${error.message}`);
+  }
+  const sigFile = 'index.json.sig';
+  if (!existsSync(sigFile)) {
+    failures.push('本地 index.json 缺少签名文件 index.json.sig');
+  } else if (!verifyIndexSignature(localBytes, readFileSync(sigFile, 'utf8'))) {
+    failures.push('本地 index.json 的 Ed25519 签名校验失败');
   }
 }
 
