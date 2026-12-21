@@ -269,7 +269,6 @@ CustomLog "{{ paths.logs }}/access.log" common
 {% endif %}
     </Directory>
     RewriteEngine On
-    RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^ /{{ default_page_file }} [L]
 </VirtualHost>
 {% endfor %}
@@ -296,7 +295,6 @@ CustomLog "{{ paths.logs }}/access.log" common
 {% endif %}
     </Directory>
     RewriteEngine On
-    RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^ /{{ default_page_file }} [L]
 </VirtualHost>
 {% endfor %}

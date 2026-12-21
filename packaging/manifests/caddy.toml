@@ -97,6 +97,11 @@ import {{ paths.etc }}/sites-enabled/*.caddyfile
 # 默认入口（HTTP）：未匹配到站点时显示停放页或简单响应（关闭停放页）
 {% for port in http_listen_ports %}
 :{{ port }} {
+{% for addr in listen_addresses %}
+{% if addr != '0.0.0.0' %}
+    bind {{ addr }}
+{% endif %}
+{% endfor %}
 {% if fields.server_tokens %}
     header Server "Caddy/{{ version }}"
 {% endif %}
@@ -109,6 +114,11 @@ import {{ paths.etc }}/sites-enabled/*.caddyfile
 # HTTPS 防跨站：默认证书兜底未匹配 SNI / IP 直连的 HTTPS 请求
 {% for port in https_listen_ports %}
 https://:{{ port }} {
+{% for addr in listen_addresses %}
+{% if addr != '0.0.0.0' %}
+    bind {{ addr }}
+{% endif %}
+{% endfor %}
 {% if fields.server_tokens %}
     header Server "Caddy/{{ version }}"
 {% endif %}
