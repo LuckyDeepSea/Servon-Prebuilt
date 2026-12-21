@@ -80,8 +80,6 @@ storage:
       cacheSizeGB: {{ fields.cache_size_gb }}
 {% endif %}
 systemLog:
-  destination: stdout
-  logAppend: false
   verbosity: {{ fields.verbosity }}
 net:
   port: {{ ports.client }}

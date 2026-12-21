@@ -28,27 +28,27 @@ region = "global"
 
 [platforms."macos-aarch64"]
 url = "{source}/{build}/cpython-{version}+{build}-aarch64-apple-darwin-install_only.tar.gz"
-checksum_url = "{source}/{build}/cpython-{version}+{build}-aarch64-apple-darwin-install_only.tar.gz.sha256"
+checksum_url = "{source}/{build}/SHA256SUMS"
 strip_components = 1
 
 [platforms."macos-x86_64"]
 url = "{source}/{build}/cpython-{version}+{build}-x86_64-apple-darwin-install_only.tar.gz"
-checksum_url = "{source}/{build}/cpython-{version}+{build}-x86_64-apple-darwin-install_only.tar.gz.sha256"
+checksum_url = "{source}/{build}/SHA256SUMS"
 strip_components = 1
 
 [platforms."linux-x86_64"]
 url = "{source}/{build}/cpython-{version}+{build}-x86_64-unknown-linux-gnu-install_only.tar.gz"
-checksum_url = "{source}/{build}/cpython-{version}+{build}-x86_64-unknown-linux-gnu-install_only.tar.gz.sha256"
+checksum_url = "{source}/{build}/SHA256SUMS"
 strip_components = 1
 
 [platforms."linux-aarch64"]
 url = "{source}/{build}/cpython-{version}+{build}-aarch64-unknown-linux-gnu-install_only.tar.gz"
-checksum_url = "{source}/{build}/cpython-{version}+{build}-aarch64-unknown-linux-gnu-install_only.tar.gz.sha256"
+checksum_url = "{source}/{build}/SHA256SUMS"
 strip_components = 1
 
 [platforms."windows-x86_64"]
 url = "{source}/{build}/cpython-{version}+{build}-x86_64-pc-windows-msvc-install_only.tar.gz"
-checksum_url = "{source}/{build}/cpython-{version}+{build}-x86_64-pc-windows-msvc-install_only.tar.gz.sha256"
+checksum_url = "{source}/{build}/SHA256SUMS"
 strip_components = 1
 bin = { python = "python.exe", pip = "pip.exe" }
 
