@@ -181,7 +181,7 @@ let checked = 0;
  *
  * 不做「执行二进制」式的冒烟（runner 与目标机 ABI 可能不同），只做静态依赖检查。
  */
-async function checkRelocation(target, artifact) {
+async function checkRelocation(target, artifact, service) {
   const dir = mkdtempSync(join(tmpdir(), 'servon-verify-'));
   try {
     await execFileAsync('tar', ['-xzf', target, '-C', dir], { maxBuffer: 64 * 1024 * 1024 });
@@ -201,6 +201,50 @@ async function checkRelocation(target, artifact) {
     };
     const libDir = join(dir, 'lib');
     const files = walk(dir);
+    if (service === 'php') {
+      const runtimePrefix = '$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)';
+      const buildPrefixPattern = /\/\.work\/[^/\s"]+\/prefix/;
+      const configPath = join(dir, 'bin/php-config');
+      if (!existsSync(configPath)) return 'PHP 产物缺少 bin/php-config';
+      const configText = readFileSync(configPath, 'utf8');
+      if (!configText.includes(`prefix="${runtimePrefix}"`)) {
+        return 'bin/php-config 前缀未改为按脚本位置推导（预编译包无法重定位）';
+      }
+      if (buildPrefixPattern.test(configText)) {
+        return 'bin/php-config 残留构建机前缀路径';
+      }
+      const configOptionLine = configText
+        .split('\n')
+        .filter((line) => /^(?:ldflags|configure_options)=/.test(line))
+        .join('\n');
+      if (/\/(?:opt\/homebrew|usr\/local\/opt|Users\/|private\/var\/folders|var\/folders\/)/.test(configOptionLine)) {
+        return 'bin/php-config 的 ldflags / configure_options 残留构建机路径';
+      }
+      const phpizePath = join(dir, 'bin/phpize');
+      if (existsSync(phpizePath)) {
+        const phpizeText = readFileSync(phpizePath, 'utf8');
+        if (!phpizeText.includes(`prefix="${runtimePrefix}"`)) {
+          return 'bin/phpize 前缀未改为按脚本位置推导（预编译包无法重定位）';
+        }
+        if (buildPrefixPattern.test(phpizeText)) {
+          return 'bin/phpize 残留构建机前缀路径';
+        }
+      }
+      for (const name of ['phar', 'phar.phar']) {
+        const pharPath = join(dir, 'bin', name);
+        if (!existsSync(pharPath) || lstatSync(pharPath).isSymbolicLink()) continue;
+        const firstLine = readFileSync(pharPath).subarray(0, 256).toString('utf8').split(/\r?\n/, 1)[0];
+        if (firstLine !== '#!/usr/bin/env php') {
+          return `bin/${name} shebang 未重定位为 #!/usr/bin/env php`;
+        }
+      }
+      if (
+        !existsSync(join(dir, 'lib/php/extensions')) &&
+        !existsSync(join(dir, 'lib64/php/extensions'))
+      ) {
+        return 'PHP 产物缺少本地扩展目录 lib/php/extensions';
+      }
+    }
     const isDarwin = artifact.os === 'macos';
     if (!isDarwin && !hasTool('readelf')) {
       return `校验环境缺少 readelf，无法检查 ELF 依赖（应在 publish action 中安装 binutils）`;
@@ -247,7 +291,7 @@ async function checkRelocation(target, artifact) {
         }
         const rpathDirs = [];
         for (const rp of macho.rpaths) {
-          if (!rp.startsWith('@loader_path')) {
+          if (!(rp === '@loader_path' || rp.startsWith('@loader_path/'))) {
             return `${rel} 残留构建机 rpath：${rp}`;
           }
           const suffix = rp === '@loader_path' ? '' : rp.slice('@loader_path/'.length);
@@ -312,12 +356,15 @@ async function checkRelocation(target, artifact) {
           const match = line.match(/\((?:RPATH|RUNPATH)\).*\[(.+)\]/);
           if (!match) continue;
           const entries = match[1].split(':').filter(Boolean);
-          const absolute = entries.filter((entry) => !entry.startsWith('$ORIGIN'));
+          // 只允许严格 `$ORIGIN` 或 `$ORIGIN/<相对路径>`；`$ORIGINevil` 等前缀伪装也要拒绝
+          const absolute = entries.filter(
+            (entry) => entry !== '$ORIGIN' && !entry.startsWith('$ORIGIN/'),
+          );
           if (absolute.length > 0) {
             return `${rel} 残留构建机 rpath：${absolute.join('、')}`;
           }
           for (const entry of entries) {
-            const suffix = entry.slice('$ORIGIN'.length).replace(/^\//, '');
+            const suffix = entry === '$ORIGIN' ? '' : entry.slice('$ORIGIN/'.length);
             const resolved = resolveInside(fileDir, suffix);
             if (!resolved) return `${rel} rpath 越出包根：${entry}`;
             if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
@@ -386,7 +433,7 @@ const checkOne = async ({ service, version, artifact }) => {
 
   // 重定位是否真的成功：只看「能解压 + bin 存在」发现不了 rpath 写错或漏打包。
   // 这里检查归档内每个 ELF / Mach-O 的依赖是否都能在包内 lib/ 或系统库里找到。
-  const relocateIssue = await checkRelocation(target, artifact);
+  const relocateIssue = await checkRelocation(target, artifact, service);
   if (relocateIssue) {
     failures.push(`${label}：${relocateIssue}`);
     return;

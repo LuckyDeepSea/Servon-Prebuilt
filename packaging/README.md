@@ -281,7 +281,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 
 `plan.mjs` 按 `--min-versions` 中的 `service=版本` 逐服务覆盖默认值（版本可写发行线或完整版本，按该服务实际 `releaseLine` 归一，如 PostgreSQL `9.6.24` → `9.6`、`10.23` → `10`）；未声明服务沿用默认值。单一最低发行线之上的所有发行线由 `eol_api` 自动分成维护中 / EOL，维护中版本到期变成 EOL 不需要改配置。EOL 生命周期数据中每个 cycle 的 `latest` 也会作为候选补入（与 Servon 端 `discover.rs` 一致），因此 PHP 7.0–7.3 / 8.0 等旧分支可从 php.net 按版本补齐校验和。
 
-**runner 标签会先过白名单**：`plan` job 的第一步把所有 runner 输入逐一对白名单校验，
+**runner 标签会先过白名单**：`plan` job 在调用 `plan.mjs` 前把所有 runner 输入逐一对白名单校验，
 非法值直接 `::error::` 并让 job 失败（空值回落默认）。原因是 `choice` 只在 UI 里限死选项，
 **经 API 触发 `workflow_dispatch` 时 inputs 不做枚举校验**，而 `runs-on` 会直接吃这个值——
 不校验就可能把 job 派到任意标签（含 `self-hosted`）。校验通过的值写入 job outputs，
@@ -334,7 +334,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
      安装副本的引用（如 ruby 的 `src/libruby.so`）以已安装的 `prefix/lib` 副本为准，不重复打包；
    - macOS 每条处理完立即 **`codesign -f -s -`**（arm64 必须有签名才能执行）；Linux 用 `patchelf --set-rpath`；
    - Windows 不构建（各服务均为官方预编译或清单未声明），无需重定位；
-5. **打包**：统一 `tar.gz` + sha256（bsdtar 在 macOS / Linux 上都自带，解压 zip 也用它）；
+5. **打包**：统一 `tar.gz` + sha256（所有平台一致；bsdtar 在 macOS / Linux 上都自带）；
 6. **写索引**：每个构建 job 写自己的 `dist/index.json`，随产物一起上传为 artifact；
 7. **发布**（`.github/actions/publish`，发布 job 与「补发产物」workflow 共用）：
    拉取已发布索引 → `merge-index.mjs` 合并（同服务同版本的同平台产物会被替换，其余平台保留；
@@ -355,7 +355,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 
 Servon 默认预置版本源「**Servon 官方预编译源**」：`index.json` 的 URL 与 Ed25519 公钥
 `DQUYN/YTAIQbBsndmoVg5OsykpgGfv6DeomumEl0cGU=`；安装后点「刷新版本源」即可。
-若在设置 → **自定义版本源（JSON 索引）** 中被删除，也可点「添加版本源」重新填写同一 URL 与公钥；
+若在 设置 → **下载与发现 → 自定义版本源（JSON 索引）** 中被删除，也可点「添加版本源」重新填写同一 URL 与公钥，并点「刷新版本源」；
 之后该服务的版本会带上免编译产物，安装时按官方包校验 sha256 与索引签名。
 
 > 远程索引里的显式产物在 Servon 端一律按**免编译**处理（不会拿预编译包去跑 `build.steps`）。

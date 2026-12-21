@@ -8,6 +8,7 @@ docs = "https://github.com/minio/minio"
 tags = ["s3", "object-storage", "archived"]
 kind = "service"
 multi_instance = true
+db_engine = "minio"
 
 [default_ports]
 http = 9000
@@ -47,3 +48,15 @@ type = "http"
 url = "http://127.0.0.1:{port:http}/minio/health/live"
 expect_status = 200
 
+# MinIO 的访问凭据通过环境变量注入；声明 [db] 让创建实例时生成随机密码并能在界面查看
+[db]
+engine = "minio"
+superuser = "minioadmin"
+connection_template = "http://{host}:{port}"
+default_databases = []
+
+[[db.clients]]
+id = "url"
+name = "S3 端点（可粘贴到 SDK 配置）"
+kind = "url"
+target = "http://{host}:{port}"

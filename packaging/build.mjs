@@ -12,7 +12,7 @@
  *   node build.mjs --service nginx --version 1.31.11 --os macos --arch aarch64 --dry-run
  *
  * 产物：
- *   <out>/<service>-<version>-<os>-<arch>.tar.gz   （Windows 为 .zip）
+ *   <out>/<service>-<version>-<os>-<arch>.tar.gz   （所有平台统一 tar.gz）
  *   <out>/index.json                               （Servon「自定义版本源」可直接消费）
  */
 import { createHash } from 'node:crypto';
@@ -24,6 +24,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   lstatSync,
   chmodSync,
   realpathSync,
@@ -33,7 +34,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import {
   BREW_FORMULA,
@@ -72,6 +73,23 @@ if (!dryRun && !baseUrl) {
 
 if (!service || !version) {
   console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux|win32] [--arch arm64|x64] [--out dist] [--base-url https://...] [--dry-run]');
+  process.exit(1);
+}
+// CLI 参数会拼进工作目录 / 产物文件名 / URL：拒绝越界与奇怪字符
+if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(service)) {
+  console.error(`非法 --service：${service}`);
+  process.exit(1);
+}
+if (!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(version) || version.includes('..')) {
+  console.error(`非法 --version：${version}`);
+  process.exit(1);
+}
+if (!['darwin', 'linux', 'win32', 'macos', 'windows'].includes(os)) {
+  console.error(`非法 --os：${os}`);
+  process.exit(1);
+}
+if (!['arm64', 'x64', 'aarch64', 'x86_64'].includes(arch)) {
+  console.error(`非法 --arch：${arch}`);
   process.exit(1);
 }
 
@@ -902,12 +920,30 @@ for (const step of manifest.build.steps) {
 // 受管 `extension_dir` 覆盖。
 if (!dryRun && service === 'php') {
   const runtimePrefix = '$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)';
+  const hostPathToken =
+    /\/(?:opt\/homebrew|usr\/local\/(?:opt|Cellar|include|lib)|Users\/|home\/|private\/var\/folders|var\/folders|tmp\/)/;
+  // 只改写脚本；链接目标由后续重定位逻辑处理
   const rewriteShebang = (file) => {
-    if (!existsSync(file)) return;
+    if (!existsSync(file) || lstatSync(file).isSymbolicLink()) return;
     const before = readFileSync(file, 'utf8');
-    if (!before.startsWith(`#!${prefix}/bin/php`)) return;
-    writeFileSync(file, before.replace(/^#![^\n]*/, () => '#!/usr/bin/env php'));
-    chmodSync(file, 0o755);
+    const firstLine = before.split(/\r?\n/, 1)[0];
+    if (firstLine === '#!/usr/bin/env php') return;
+    if (firstLine.startsWith(`#!${prefix}/bin/php`)) {
+      writeFileSync(file, before.replace(/^#![^\n]*/, () => '#!/usr/bin/env php'));
+      chmodSync(file, 0o755);
+      return;
+    }
+    if (firstLine.startsWith('#!')) {
+      throw new Error(`${file} 的 shebang 无法重定位：${firstLine}`);
+    }
+  };
+  // php-config 的 ldflags / configure_options 可能带构建机 Homebrew 绝对路径，目标机不存在
+  const sanitizePhpConfigLine = (line) => {
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/);
+    if (!match || !['ldflags', 'configure_options'].includes(match[1])) return line;
+    const tokens = match[2].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    const kept = tokens.filter((token) => token.includes('${prefix}') || !hostPathToken.test(token));
+    return `${match[1]}="${kept.join(' ')}"`;
   };
 
   const phpConfig = join(prefix, 'bin/php-config');
@@ -922,7 +958,10 @@ if (!dryRun && service === 'php') {
   const configAfter = configBefore
     .replace(configPrefixLine, () => `prefix="${runtimePrefix}"`)
     .split(prefix)
-    .join('${prefix}');
+    .join('${prefix}')
+    .split('\n')
+    .map(sanitizePhpConfigLine)
+    .join('\n');
   writeFileSync(phpConfig, configAfter);
   chmodSync(phpConfig, 0o755);
 
@@ -933,11 +972,11 @@ if (!dryRun && service === 'php') {
     if (!before.includes(prefixLine)) {
       throw new Error('phpize 未找到预期的构建前缀定义，无法重定位');
     }
-    let after = before.replace(prefixLine, () => `prefix="${runtimePrefix}"`);
-    const datarootLine = `datarootdir='${prefix}/php'`;
-    if (after.includes(datarootLine)) {
-      after = after.replace(datarootLine, () => 'datarootdir="${prefix}/php"');
-    }
+    // 统一替换所有构建机前缀字面量（兼容 datarootdir 单/双引号与不同 PHP 版本）
+    const after = before
+      .replace(prefixLine, () => `prefix="${runtimePrefix}"`)
+      .split(prefix)
+      .join('${prefix}');
     writeFileSync(phpize, after);
     chmodSync(phpize, 0o755);
   }
@@ -946,35 +985,73 @@ if (!dryRun && service === 'php') {
     rewriteShebang(join(prefix, 'bin', name));
   }
 
-  // 自检：重定位后的脚本必须指向产物自身，而不是构建机 work 目录
+  // 先在原位置确认扩展目录能力并创建目录
   const extProbe = spawnSync(phpConfig, ['--extension-dir'], { encoding: 'utf8' });
   const extDir = (extProbe.stdout ?? '').trim();
   const realPrefix = realpathSync(prefix);
-  const extInPrefix =
-    extDir.startsWith(`${prefix}/`) || extDir.startsWith(`${realPrefix}/`);
-  if (extProbe.status !== 0 || !extInPrefix) {
+  if (
+    extProbe.status !== 0 ||
+    !extDir ||
+    !(extDir === prefix || extDir.startsWith(`${realPrefix}/`) || extDir.startsWith(`${prefix}/`))
+  ) {
     throw new Error(`php-config 重定位失败：--extension-dir=${extDir || '(空)'}`);
   }
   mkdirSync(extDir, { recursive: true });
-  const prefixProbe = spawnSync(phpConfig, ['--prefix'], { encoding: 'utf8' });
-  const resolvedPrefix = (prefixProbe.stdout ?? '').trim();
-  if (
-    prefixProbe.status !== 0 ||
-    !resolvedPrefix ||
-    realpathSync(resolvedPrefix) !== realPrefix
-  ) {
-    throw new Error(`php-config 重定位失败：--prefix=${resolvedPrefix || '(空)'}`);
-  }
-  if (existsSync(phpize)) {
-    const phpizeProbe = spawnSync(phpize, ['--version'], { encoding: 'utf8' });
-    if (phpizeProbe.status !== 0) {
-      const detail = `${phpizeProbe.stdout ?? ''}${phpizeProbe.stderr ?? ''}`
-        .trim()
-        .split('\n')
-        .slice(-2)
-        .join(' | ');
-      throw new Error(`phpize 重定位自检失败：${detail || `退出码 ${phpizeProbe.status}`}`);
+
+  // 改名到临时路径后自检：确保脚本按自身位置推导前缀，而不是仍能靠原构建目录通过
+  const probePrefix = `${prefix}.reloc-check-${process.pid}-${Date.now()}`;
+  if (existsSync(probePrefix)) rmSync(probePrefix, { recursive: true, force: true });
+  renameSync(prefix, probePrefix);
+  try {
+    const realProbe = realpathSync(probePrefix);
+    const probeConfig = join(probePrefix, 'bin/php-config');
+    const probeExt = spawnSync(probeConfig, ['--extension-dir'], { encoding: 'utf8' });
+    const probeExtDir = (probeExt.stdout ?? '').trim();
+    if (
+      probeExt.status !== 0 ||
+      !probeExtDir ||
+      !(probeExtDir === realProbe || probeExtDir.startsWith(`${realProbe}/`)) ||
+      !existsSync(probeExtDir)
+    ) {
+      throw new Error(`php-config 改名自检失败：--extension-dir=${probeExtDir || '(空)'}`);
     }
+    const prefixProbe = spawnSync(probeConfig, ['--prefix'], { encoding: 'utf8' });
+    const resolvedPrefix = (prefixProbe.stdout ?? '').trim();
+    if (
+      prefixProbe.status !== 0 ||
+      !resolvedPrefix ||
+      !existsSync(resolvedPrefix) ||
+      realpathSync(resolvedPrefix) !== realProbe
+    ) {
+      throw new Error(`php-config 改名自检失败：--prefix=${resolvedPrefix || '(空)'}`);
+    }
+    const probePhpize = join(probePrefix, 'bin/phpize');
+    if (existsSync(probePhpize)) {
+      const phpizeProbe = spawnSync(probePhpize, ['--version'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${join(probePrefix, 'bin')}${delimiter}${process.env.PATH ?? ''}`,
+        },
+      });
+      const raw = `${phpizeProbe.stdout ?? ''}${phpizeProbe.stderr ?? ''}`;
+      const apiOk = /PHP Api Version:\s*\d+/.test(raw);
+      const versionOk = /PHP Version:\s*\d+\.\d+(?:\.\d+)?/.test(raw);
+      if (phpizeProbe.status !== 0 || !apiOk || !versionOk) {
+        const detail = raw.trim().split('\n').slice(-2).join(' | ');
+        throw new Error(`phpize 改名自检失败：${detail || `退出码 ${phpizeProbe.status}`}`);
+      }
+    }
+    for (const name of ['phar', 'phar.phar']) {
+      const file = join(probePrefix, 'bin', name);
+      if (!existsSync(file) || lstatSync(file).isSymbolicLink()) continue;
+      const firstLine = readFileSync(file, 'utf8').split(/\r?\n/, 1)[0];
+      if (firstLine !== '#!/usr/bin/env php') {
+        throw new Error(`${name} shebang 重定位失败：${firstLine}`);
+      }
+    }
+  } finally {
+    if (existsSync(probePrefix) && !existsSync(prefix)) renameSync(probePrefix, prefix);
   }
   console.log('    已重定位 PHP 工具脚本（php-config / phpize / phar）并创建本地扩展目录');
 }

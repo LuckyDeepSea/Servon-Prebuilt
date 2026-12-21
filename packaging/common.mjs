@@ -128,49 +128,55 @@ export const resolveBrewFormula = (lib, version, build) => {
  * 版本号分段：与 Servon 端 compare_versions 一致（数字段按数值、其余按字典序，
  * 字母数字切换处也分段；缺失段按空字符串 / 0 处理）。
  */
-const versionChunks = (value) => {
+const versionTokens = (value) => {
   const out = [];
   let current = '';
   let numeric = false;
   for (const ch of String(value)) {
     const isNum = ch >= '0' && ch <= '9';
     if (current && isNum !== numeric) {
-      out.push(current);
+      out.push({ numeric, value: current });
       current = '';
     }
     numeric = isNum;
     if (/[A-Za-z0-9]/.test(ch)) current += ch;
     else if (current) {
-      out.push(current);
+      out.push({ numeric, value: current });
       current = '';
     }
   }
-  if (current) out.push(current);
+  if (current) out.push({ numeric, value: current });
   return out;
 };
 
-/** 版本升序比较，语义对齐 Servon 端 compare_versions。 */
+/** 数字段比较：去掉前导 0 后按长度与字典序，避免 Number 精度丢失（与 Rust cmp_numeric 一致）。 */
+const cmpNumericText = (a, b) => {
+  const left = a.replace(/^0+/, '');
+  const right = b.replace(/^0+/, '');
+  if (left.length !== right.length) return left.length < right.length ? -1 : 1;
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+};
+
+/** 版本升序比较，语义对齐 Servon 端 compare_versions（数字段/文本段分类比较）。 */
 export const compareVersions = (a, b) => {
-  const left = versionChunks(a);
-  const right = versionChunks(b);
+  const left = versionTokens(a);
+  const right = versionTokens(b);
   for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    const l = left[i] ?? '';
-    const r = right[i] ?? '';
-    if (l === '' && r !== '') {
-      const prerelease = !/^\d/.test(r);
-      return prerelease ? 1 : -1;
-    }
-    if (r === '' && l !== '') {
-      const prerelease = !/^\d/.test(l);
-      return prerelease ? -1 : 1;
-    }
-    if (/^\d+$/.test(l) && /^\d+$/.test(r)) {
-      const ln = Number(l);
-      const rn = Number(r);
-      if (ln !== rn) return ln < rn ? -1 : 1;
-    } else if (l !== r) {
-      return l < r ? -1 : 1;
-    }
+    const l = left[i];
+    const r = right[i];
+    if (!l && !r) return 0;
+    if (!l) return r.numeric ? -1 : 1;
+    if (!r) return l.numeric ? 1 : -1;
+    if (l.numeric !== r.numeric) return l.numeric ? 1 : -1;
+    const cmp = l.numeric
+      ? cmpNumericText(l.value, r.value)
+      : l.value === r.value
+        ? 0
+        : l.value < r.value
+          ? -1
+          : 1;
+    if (cmp !== 0) return cmp;
   }
   return 0;
 };
