@@ -257,7 +257,7 @@ CustomLog "{{ paths.logs }}/access.log" common
 {% for bind in binds %}
 <VirtualHost {{ bind }}:{{ port }}>
     DocumentRoot "{{ default_page_dir }}"
-    DirectoryIndex {% if default_page_enabled %}index.html{% else %}simple.txt{% endif %}
+    DirectoryIndex {{ default_page_file }}
     <Directory "{{ default_page_dir }}">
         Options -Indexes
         AllowOverride None
@@ -270,7 +270,7 @@ CustomLog "{{ paths.logs }}/access.log" common
     </Directory>
     RewriteEngine On
     RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteRule ^ /{% if default_page_enabled %}index.html{% else %}simple.txt{% endif %} [L]
+    RewriteRule ^ /{{ default_page_file }} [L]
 </VirtualHost>
 {% endfor %}
 {% endfor %}
@@ -284,7 +284,7 @@ CustomLog "{{ paths.logs }}/access.log" common
     SSLCertificateFile "{{ default_page_dir }}/default.crt"
     SSLCertificateKeyFile "{{ default_page_dir }}/default.key"
     DocumentRoot "{{ default_page_dir }}"
-    DirectoryIndex {% if default_page_enabled %}index.html{% else %}simple.txt{% endif %}
+    DirectoryIndex {{ default_page_file }}
     <Directory "{{ default_page_dir }}">
         Options -Indexes
         AllowOverride None
@@ -297,7 +297,7 @@ CustomLog "{{ paths.logs }}/access.log" common
     </Directory>
     RewriteEngine On
     RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteRule ^ /{% if default_page_enabled %}index.html{% else %}simple.txt{% endif %} [L]
+    RewriteRule ^ /{{ default_page_file }} [L]
 </VirtualHost>
 {% endfor %}
 {% endfor %}

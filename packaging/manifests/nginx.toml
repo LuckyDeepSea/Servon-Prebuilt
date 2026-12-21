@@ -179,11 +179,7 @@ http {
         root {{ default_page_dir }};
         charset utf-8;
         location / {
-{% if default_page_enabled %}
-            try_files /index.html =404;
-{% else %}
-            try_files /simple.txt =404;
-{% endif %}
+            try_files /{{ default_page_file }} =404;
         }
     }
 {% endfor %}
@@ -200,11 +196,7 @@ http {
         root {{ default_page_dir }};
         charset utf-8;
         location / {
-{% if default_page_enabled %}
-            try_files /index.html =404;
-{% else %}
-            try_files /simple.txt =404;
-{% endif %}
+            try_files /{{ default_page_file }} =404;
         }
     }
 {% endfor %}

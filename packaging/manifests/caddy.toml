@@ -101,7 +101,7 @@ import {{ paths.etc }}/sites-enabled/*.caddyfile
     header Server "Caddy/{{ version }}"
 {% endif %}
     root * {{ default_page_dir }}
-    rewrite * /{% if default_page_enabled %}index.html{% else %}simple.txt{% endif %}
+    rewrite * /{{ default_page_file }}
     file_server
 }
 {% endfor %}
@@ -114,7 +114,7 @@ https://:{{ port }} {
 {% endif %}
     tls {{ default_page_dir }}/default.crt {{ default_page_dir }}/default.key
     root * {{ default_page_dir }}
-    rewrite * /{% if default_page_enabled %}index.html{% else %}simple.txt{% endif %}
+    rewrite * /{{ default_page_file }}
     file_server
 }
 {% endfor %}
