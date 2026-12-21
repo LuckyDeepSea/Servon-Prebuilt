@@ -176,16 +176,15 @@ http {
         listen {{ bind }}:{{ port }} default_server;
 {% endfor %}
         server_name _;
-{% if default_page_enabled %}
         root {{ default_page_dir }};
-        index index.html;
+        charset utf-8;
         location / {
+{% if default_page_enabled %}
             try_files /index.html =404;
-        }
 {% else %}
-        default_type text/plain;
-        return 200 'Servon';
+            try_files /simple.txt =404;
 {% endif %}
+        }
     }
 {% endfor %}
 {% if https_guard_enabled %}
@@ -198,16 +197,15 @@ http {
         server_name _;
         ssl_certificate {{ default_page_dir }}/default.crt;
         ssl_certificate_key {{ default_page_dir }}/default.key;
-{% if default_page_enabled %}
         root {{ default_page_dir }};
-        index index.html;
+        charset utf-8;
         location / {
+{% if default_page_enabled %}
             try_files /index.html =404;
-        }
 {% else %}
-        default_type text/plain;
-        return 200 'Servon';
+            try_files /simple.txt =404;
 {% endif %}
+        }
     }
 {% endfor %}
 {% endif %}

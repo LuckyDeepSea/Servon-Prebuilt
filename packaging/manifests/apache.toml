@@ -182,7 +182,7 @@ Listen {{ bind }}:{{ port }}
 PidFile "{{ paths.run }}/apache-{{ instance }}.pid"
 ErrorLog "{{ paths.logs }}/error.log"
 LogLevel {{ fields.log_level }}
-ServerTokens {{ 'On' if fields.server_tokens else 'Prod' }}
+ServerTokens {{ 'Full' if fields.server_tokens else 'Prod' }}
 Timeout {{ fields.timeout }}
 KeepAliveTimeout {{ fields.keep_alive_timeout }}
 
@@ -252,13 +252,12 @@ DocumentRoot "{{ paths.sites }}"
 LogFormat "%h %l %u %t \"%r\" %>s %b" common
 CustomLog "{{ paths.logs }}/access.log" common
 
-# 默认停放页（HTTP）：未匹配到站点的请求统一显示 Servon 页面
-{% if default_page_enabled %}
+# 默认入口（HTTP）：未匹配到站点时显示停放页或简单响应（关闭停放页）
 {% for port in http_listen_ports %}
 {% for bind in binds %}
 <VirtualHost {{ bind }}:{{ port }}>
     DocumentRoot "{{ default_page_dir }}"
-    DirectoryIndex index.html
+    DirectoryIndex {% if default_page_enabled %}index.html{% else %}simple.txt{% endif %}
     <Directory "{{ default_page_dir }}">
         Options -Indexes
         AllowOverride None
@@ -271,11 +270,10 @@ CustomLog "{{ paths.logs }}/access.log" common
     </Directory>
     RewriteEngine On
     RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteRule ^ /index.html [L]
+    RewriteRule ^ /{% if default_page_enabled %}index.html{% else %}simple.txt{% endif %} [L]
 </VirtualHost>
 {% endfor %}
 {% endfor %}
-{% endif %}
 
 # HTTPS 防跨站：默认证书兜底未匹配 SNI / IP 直连的 HTTPS 请求
 {% if https_guard_enabled %}
@@ -285,9 +283,8 @@ CustomLog "{{ paths.logs }}/access.log" common
     SSLEngine on
     SSLCertificateFile "{{ default_page_dir }}/default.crt"
     SSLCertificateKeyFile "{{ default_page_dir }}/default.key"
-{% if default_page_enabled %}
     DocumentRoot "{{ default_page_dir }}"
-    DirectoryIndex index.html
+    DirectoryIndex {% if default_page_enabled %}index.html{% else %}simple.txt{% endif %}
     <Directory "{{ default_page_dir }}">
         Options -Indexes
         AllowOverride None
@@ -300,10 +297,7 @@ CustomLog "{{ paths.logs }}/access.log" common
     </Directory>
     RewriteEngine On
     RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteRule ^ /index.html [L]
-{% else %}
-    DocumentRoot "{{ paths.sites }}"
-{% endif %}
+    RewriteRule ^ /{% if default_page_enabled %}index.html{% else %}simple.txt{% endif %} [L]
 </VirtualHost>
 {% endfor %}
 {% endfor %}
