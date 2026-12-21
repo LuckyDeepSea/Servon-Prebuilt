@@ -155,10 +155,6 @@ type = "http"
 url = "http://127.0.0.1:{port:http}/"
 expect_status = 0
 
-[init]
-requires_empty_data = false
-writes_marker = false
-
 [config]
 file = "httpd.conf"
 syntax = "nginx"

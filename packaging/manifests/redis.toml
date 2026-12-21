@@ -88,9 +88,6 @@ type = "protocol"
 kind = "redis"
 port = "client"
 
-[init]
-requires_empty_data = false
-
 [config]
 file = "redis.conf"
 syntax = "raw"

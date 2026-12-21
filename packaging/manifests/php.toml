@@ -542,10 +542,6 @@ grace_secs = 10
 type = "tcp"
 port = "fpm"
 
-[init]
-requires_empty_data = false
-writes_marker = false
-
 [config]
 file = "php-fpm.conf"
 extension_file = "php.ini"

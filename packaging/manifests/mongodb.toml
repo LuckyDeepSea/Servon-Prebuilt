@@ -63,9 +63,6 @@ grace_secs = 20
 type = "tcp"
 port = "client"
 
-[init]
-requires_empty_data = false
-
 [config]
 file = "mongod.conf"
 syntax = "raw"  # 未内置 YAML 解析器：不做结构校验（保存前请自行确认缩进）

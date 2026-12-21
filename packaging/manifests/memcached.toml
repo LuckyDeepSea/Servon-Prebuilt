@@ -96,11 +96,6 @@ type = "protocol"
 kind = "memcached"
 port = "client"
 
-[init]
-requires_empty_data = false
-writes_marker = false
-
-# Memcached 没有配置文件，参数通过启动命令注入；表单字段仍可在 UI 中调整。
 [config]
 file = ""
 syntax = "raw"

@@ -57,9 +57,6 @@ type = "http"
 url = "http://127.0.0.1:{port:http}/ping"
 expect_status = 200
 
-[init]
-requires_empty_data = false
-
 [config]
 file = ""
 syntax = "raw"
