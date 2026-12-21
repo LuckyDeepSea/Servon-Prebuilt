@@ -578,12 +578,8 @@ catch_workers_output = yes
 decorate_workers_output = no
 {% endif %}
 clear_env = no
-php_admin_value[memory_limit] = {{ fields.memory_limit }}
-php_admin_value[upload_max_filesize] = {{ fields.upload_max_filesize }}
-php_admin_value[post_max_size] = {{ fields.post_max_size }}
-php_admin_value[max_execution_time] = {{ fields.max_execution_time }}
-php_admin_value[display_errors] = {{ 'On' if fields.display_errors else 'Off' }}
-php_admin_value[date.timezone] = {{ fields.timezone }}
+# PHP 指令只在 php.ini 中按表单渲染；不在此重复写 php_admin_value，避免 FPM 池默认覆盖
+# 用户在 php.ini 的修改。需要 FPM 专属覆盖时，再在此手动添加 php_admin_value / php_value。
 '''
 
 [[config.extra_files]]

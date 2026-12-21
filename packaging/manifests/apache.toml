@@ -235,15 +235,17 @@ DirectoryIndex index.php index.html index.htm
 {% endif %}
 </Directory>
 
+# 全局默认站点拒绝访问：未匹配到任何站点 VirtualHost 的请求（含未启用 HTTPS 时误连端口）
+# 不能回落到托管站点根目录列目录；具体站点的 <Directory> 在各自 vhost 内再授权。
 DocumentRoot "{{ paths.sites }}"
 <Directory "{{ paths.sites }}">
-    Options Indexes FollowSymLinks
-    AllowOverride {{ fields.allow_override }}
+    Options FollowSymLinks
+    AllowOverride None
 {% if version_ge(version, '2.4') %}
-    Require all granted
+    Require all denied
 {% else %}
-    Order allow,deny
-    Allow from all
+    Order deny,allow
+    Deny from all
 {% endif %}
 </Directory>
 

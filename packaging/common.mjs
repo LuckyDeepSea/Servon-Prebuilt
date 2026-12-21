@@ -389,6 +389,20 @@ export function isSafeRelativePath(value) {
   );
 }
 
+/** http(s) URL：拒绝控制字符（含 C1）、authority 空白 / 空 host / 模板前缀。 */
+export function isSafeHttpUrl(value) {
+  if (typeof value !== 'string') return false;
+  if (!/^https?:\/\//.test(value)) return false;
+  if ([...value].some((ch) => {
+    const code = ch.codePointAt(0);
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+  })) return false;
+  const rest = value.replace(/^https?:\/\//, '');
+  const authorityEnd = rest.search(/[/?#]/);
+  const authority = authorityEnd < 0 ? rest : rest.slice(0, authorityEnd);
+  return authority.length > 0 && !authority.startsWith('{') && !/\s/.test(authority);
+}
+
 /**
  * 校验完整版本索引（已发布历史索引与本轮产物索引共用）。
  * 只接受当前索引 schema，不保留旧格式 / 兼容分支。
@@ -447,6 +461,12 @@ export function validateIndexData(data, label = '索引') {
       if (entry.status !== undefined && !allowedStatus.includes(entry.status)) {
         throw new Error(`${label} 中 ${service} ${entry.version} 的 status 非法：${entry.status}`);
       }
+      if (entry.notes !== undefined && entry.notes !== null && typeof entry.notes !== 'string') {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 notes 必须是字符串`);
+      }
+      if (entry.release_date !== undefined && entry.release_date !== null && typeof entry.release_date !== 'string') {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 release_date 必须是字符串`);
+      }
       if (entry.vars !== undefined && (!entry.vars || typeof entry.vars !== 'object' || Array.isArray(entry.vars) || Object.values(entry.vars).some((v) => typeof v !== 'string'))) {
         throw new Error(`${label} 中 ${service} ${entry.version} 的 vars 非法`);
       }
@@ -462,16 +482,25 @@ export function validateIndexData(data, label = '索引') {
           ['macos', 'linux', 'windows'].includes(artifact.os) &&
           ['x86_64', 'aarch64'].includes(artifact.arch) &&
           typeof artifact.url === 'string' &&
-          /^https?:\/\//.test(artifact.url) &&
+          isSafeHttpUrl(artifact.url) &&
           typeof artifact.sha256 === 'string' &&
           /^[a-fA-F0-9]{64}$/.test(artifact.sha256) &&
           (artifact.checksum_url === undefined ||
             artifact.checksum_url === null ||
-            (typeof artifact.checksum_url === 'string' && /^https?:\/\//.test(artifact.checksum_url)));
+            isSafeHttpUrl(artifact.checksum_url));
         if (!valid) {
           throw new Error(
             `${label} 中 ${service} ${entry.version} 的产物字段不完整或不合法（os/arch/url/sha256）`,
           );
+        }
+        if (artifact.skip_build !== undefined && typeof artifact.skip_build !== 'boolean') {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 skip_build 必须是布尔值`);
+        }
+        if (artifact.unpinned !== undefined && typeof artifact.unpinned !== 'boolean') {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 unpinned 必须是布尔值`);
+        }
+        if (artifact.min_glibc !== undefined && artifact.min_glibc !== null && (typeof artifact.min_glibc !== 'string' || !/^\d+\.\d+(?:\.\d+)?$/.test(artifact.min_glibc))) {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 min_glibc 非法：${artifact.min_glibc}`);
         }
         if (artifact.archive !== undefined && artifact.archive !== null && !['tar.gz', 'tar.xz', 'zip', 'none'].includes(artifact.archive)) {
           throw new Error(`${label} 中 ${service} ${entry.version} 的 artifact.archive 非法：${artifact.archive}`);
