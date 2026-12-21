@@ -968,15 +968,37 @@ if (!dryRun && service === 'php') {
   const phpize = join(prefix, 'bin/phpize');
   if (existsSync(phpize)) {
     const before = readFileSync(phpize, 'utf8');
-    const prefixLine = `prefix='${prefix}'`;
-    if (!before.includes(prefixLine)) {
+    const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const prefixAssign = new RegExp(`^prefix=(['"])${escapeRegex(prefix)}\\1\\s*$`, 'm');
+    if (!prefixAssign.test(before)) {
       throw new Error('phpize 未找到预期的构建前缀定义，无法重定位');
     }
-    // 统一替换所有构建机前缀字面量（兼容 datarootdir 单/双引号与不同 PHP 版本）
-    const after = before
-      .replace(prefixLine, () => `prefix="${runtimePrefix}"`)
-      .split(prefix)
-      .join('${prefix}');
+    let after = before.replace(prefixAssign, () => `prefix="${runtimePrefix}"`);
+    const datarootAssign = /^datarootdir=(['"])(.*?)\1\s*$/m;
+    const dataMatch = after.match(datarootAssign);
+    if (dataMatch && dataMatch[2].includes(prefix)) {
+      after = after.replace(dataMatch[0], () => 'datarootdir="${prefix}/php"');
+    }
+    // phpize_replace_prefix 的 sed 匹配串需要保留构建前缀字面量（用于替换 build 文件中的旧路径），
+    // 只把它改写为安全转义版本并让运行时 prefix 也经过 sed 转义（# & \ 不会破坏替换）。
+    const replaceFn = /phpize_replace_prefix\(\)\s*\n\{[\s\S]*?\n\}/;
+    if (!replaceFn.test(after)) {
+      throw new Error('phpize 未找到 phpize_replace_prefix，无法安全重定位');
+    }
+    const sedEscapedPattern = prefix.replace(/([.\[\]^$*\\#])/g, '\\$1');
+    const safeFn = [
+      'phpize_replace_prefix()',
+      '{',
+      '  _servon_prefix=$(printf \'%s\' "$prefix" | $SED -e \'s/[\\\\&#]/\\\\&/g\')',
+      '  $SED \\',
+      `  -e "s#${sedEscapedPattern}#\${_servon_prefix}#g" \\`,
+      '  < "$phpdir/phpize.m4" > configure.ac',
+      '}',
+    ].join('\n');
+    after = after.replace(replaceFn, () => safeFn);
+    if (after.includes(prefix)) {
+      throw new Error('phpize 重定位后仍残留构建机前缀字面量');
+    }
     writeFileSync(phpize, after);
     chmodSync(phpize, 0o755);
   }

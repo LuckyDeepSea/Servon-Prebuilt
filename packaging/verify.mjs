@@ -302,10 +302,8 @@ async function checkRelocation(target, artifact, service) {
           }
           rpathDirs.push(resolved);
         }
-        const locateLib = (name) => {
-          const candidates = [libDir, ...rpathDirs];
-          return candidates.find((candidate) => existsSync(join(candidate, name)));
-        };
+        const locateLib = (name) =>
+          rpathDirs.find((candidate) => existsSync(join(candidate, name)));
         for (const dep of macho.deps) {
           if (isMacosSystemLib(dep)) continue;
           if (dep.startsWith('@rpath/')) {
@@ -346,12 +344,9 @@ async function checkRelocation(target, artifact, service) {
           return `${rel} 无法用 readelf 读取动态段：${String(error.message).split('\n')[0]}`;
         }
         const needed = [...dynamic.matchAll(/\(NEEDED\)\s+Shared library: \[([^\]]+)\]/g)].map((m) => m[1]);
-        for (const lib of needed) {
-          if (existsSync(join(libDir, lib)) || isCoreSystemLib(lib)) continue;
-          return `${rel} 缺少依赖 ${lib}（包内 lib/ 无且非核心系统库）`;
-        }
         // RPATH / RUNPATH 只允许 $ORIGIN 前缀，且按对象实际目录解析后必须仍在包内且存在
         const fileDir = dirname(file);
+        const rpathDirs = [];
         for (const line of dynamic.split('\n')) {
           const match = line.match(/\((?:RPATH|RUNPATH)\).*\[(.+)\]/);
           if (!match) continue;
@@ -370,6 +365,13 @@ async function checkRelocation(target, artifact, service) {
             if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
               return `${rel} RPATH 指向不存在的目录：${entry}`;
             }
+            rpathDirs.push(resolved);
+          }
+        }
+        for (const lib of needed) {
+          if (isCoreSystemLib(lib)) continue;
+          if (!rpathDirs.some((dir) => existsSync(join(dir, lib)))) {
+            return `${rel} 依赖 ${lib} 不在自身 RPATH/RUNPATH 解析范围或包内缺失`;
           }
         }
       }
