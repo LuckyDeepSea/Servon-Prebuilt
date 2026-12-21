@@ -8,6 +8,7 @@ Servon 的免编译安装包流水线：自动检测各服务最新版本 → �
   `packaging/sync-manifests.mjs` 同步快照到 `packaging/manifests/`；构建脚本读的是快照，
   所以「清单语义」两边完全一致，不需要各写一套
 - 构建说明、产物格式、重定位细节与注意事项见 [`packaging/README.md`](packaging/README.md)
+- PHP 产物打包前会重定位 `bin/php-config` / `bin/phpize` / `bin/phar*` 的构建前缀为按脚本位置推导的运行时路径，并创建本机 ABI 扩展目录（`lib/php/extensions/<abi>`），使安装到 `~/.servon` 后可直接用实例自带工具编译 PECL 扩展；PHP 二进制内置的 ini / `extension_dir` 路径由 Servon 通过 `-c` 与 `php.ini` 受管块覆盖
 
 ## 与应用仓库的关系
 

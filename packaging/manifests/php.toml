@@ -20,6 +20,8 @@ cli = "bin/php"
 [env]
 PHP_HOME = "{install}"
 PATH = "{install}/bin:$PATH"
+# CLI 工具与导出的终端环境也读取实例的 php.ini（含扩展目录与受管扩展块）
+PHPRC = "{etc}"
 
 [[sources]]
 id = "global"
@@ -778,7 +780,8 @@ checksum_url = "https://www.php.net/releases/index.php?json&version={version}"
 
 # ---------------------------------------------------------------- 扩展
 # kind = "bundled"：随本次构建一起编译进 PHP（configure 已启用），始终可用
-# kind = "pecl"   ：在应用内用本次安装自带的 pecl 编译安装，并写入受管配置块
+# kind = "pecl"   ：从 PECL 下载源码，用本次安装自带的 phpize / php-config 编译安装，
+#                   并写入受管配置块（不依赖 PHP 默认已不再携带的 pecl 命令）
 
 [[extensions]]
 id = "openssl"

@@ -894,6 +894,91 @@ for (const step of manifest.build.steps) {
   }
 }
 
+// ---------------------------------------------------------------- 3.5 PHP 工具脚本可重定位
+// `make install` 生成的 php-config / phpize / phar 硬编码了构建机前缀（work/prefix）：
+// 安装到 ~/.servon 后 `phpize` 找不到 build 文件、`php-config --extension-dir` 指向不存在的
+// 构建目录，导致扩展无法编译与加载。这里把脚本前缀改为按脚本位置推导的运行时路径，并创建
+// 本地扩展目录；二进制内置的 ini 路径 / extension_dir 由 Servon 通过 `-c` 与 php.ini 的
+// 受管 `extension_dir` 覆盖。
+if (!dryRun && service === 'php') {
+  const runtimePrefix = '$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)';
+  const rewriteShebang = (file) => {
+    if (!existsSync(file)) return;
+    const before = readFileSync(file, 'utf8');
+    if (!before.startsWith(`#!${prefix}/bin/php`)) return;
+    writeFileSync(file, before.replace(/^#![^\n]*/, () => '#!/usr/bin/env php'));
+    chmodSync(file, 0o755);
+  };
+
+  const phpConfig = join(prefix, 'bin/php-config');
+  if (!existsSync(phpConfig)) {
+    throw new Error('构建产物缺少 bin/php-config，无法重定位 PHP 工具脚本');
+  }
+  const configBefore = readFileSync(phpConfig, 'utf8');
+  const configPrefixLine = `prefix="${prefix}"`;
+  if (!configBefore.includes(configPrefixLine)) {
+    throw new Error('php-config 未找到预期的构建前缀定义，无法重定位');
+  }
+  const configAfter = configBefore
+    .replace(configPrefixLine, () => `prefix="${runtimePrefix}"`)
+    .split(prefix)
+    .join('${prefix}');
+  writeFileSync(phpConfig, configAfter);
+  chmodSync(phpConfig, 0o755);
+
+  const phpize = join(prefix, 'bin/phpize');
+  if (existsSync(phpize)) {
+    const before = readFileSync(phpize, 'utf8');
+    const prefixLine = `prefix='${prefix}'`;
+    if (!before.includes(prefixLine)) {
+      throw new Error('phpize 未找到预期的构建前缀定义，无法重定位');
+    }
+    let after = before.replace(prefixLine, () => `prefix="${runtimePrefix}"`);
+    const datarootLine = `datarootdir='${prefix}/php'`;
+    if (after.includes(datarootLine)) {
+      after = after.replace(datarootLine, () => 'datarootdir="${prefix}/php"');
+    }
+    writeFileSync(phpize, after);
+    chmodSync(phpize, 0o755);
+  }
+
+  for (const name of ['phar', 'phar.phar']) {
+    rewriteShebang(join(prefix, 'bin', name));
+  }
+
+  // 自检：重定位后的脚本必须指向产物自身，而不是构建机 work 目录
+  const extProbe = spawnSync(phpConfig, ['--extension-dir'], { encoding: 'utf8' });
+  const extDir = (extProbe.stdout ?? '').trim();
+  const realPrefix = realpathSync(prefix);
+  const extInPrefix =
+    extDir.startsWith(`${prefix}/`) || extDir.startsWith(`${realPrefix}/`);
+  if (extProbe.status !== 0 || !extInPrefix) {
+    throw new Error(`php-config 重定位失败：--extension-dir=${extDir || '(空)'}`);
+  }
+  mkdirSync(extDir, { recursive: true });
+  const prefixProbe = spawnSync(phpConfig, ['--prefix'], { encoding: 'utf8' });
+  const resolvedPrefix = (prefixProbe.stdout ?? '').trim();
+  if (
+    prefixProbe.status !== 0 ||
+    !resolvedPrefix ||
+    realpathSync(resolvedPrefix) !== realPrefix
+  ) {
+    throw new Error(`php-config 重定位失败：--prefix=${resolvedPrefix || '(空)'}`);
+  }
+  if (existsSync(phpize)) {
+    const phpizeProbe = spawnSync(phpize, ['--version'], { encoding: 'utf8' });
+    if (phpizeProbe.status !== 0) {
+      const detail = `${phpizeProbe.stdout ?? ''}${phpizeProbe.stderr ?? ''}`
+        .trim()
+        .split('\n')
+        .slice(-2)
+        .join(' | ');
+      throw new Error(`phpize 重定位自检失败：${detail || `退出码 ${phpizeProbe.status}`}`);
+    }
+  }
+  console.log('    已重定位 PHP 工具脚本（php-config / phpize / phar）并创建本地扩展目录');
+}
+
 /** 符号链接不处理（目标文件会单独处理，避免重复改写）。 */
 const isSymlink = (file) => {
   try {
