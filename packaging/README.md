@@ -28,11 +28,13 @@ git commit -am "chore: 同步清单快照"
 ```
 dist/
   redis-8.12.2-macos-x86_64.tar.gz      # 解压即用，bin/ 布局与清单 bin 角色一致
-  index.json                             # Servon「自定义版本源（JSON 索引）」格式
+  index.json                             # Servon 版本索引格式（官方预置源默认消费）
   index.json.sig                         # index.json 原始字节的 Ed25519 签名（base64）
 ```
 
-索引里的每个产物都带 `sha256` 与 `skip_build: true`，Servon 会按免编译安装并校验。
+索引里的每个产物都带 `sha256` 与 `skip_build: true`，Servon 会按免编译安装并校验；
+`validateIndexData` 还会校验 URL 控制字符/authority、布尔字段类型、`min_glibc` 与 `notes`/`release_date` 类型，
+确保发布前 `verify.mjs` 通过的索引能被应用侧 `validate_remote` 接受。
 
 ## 用法
 

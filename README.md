@@ -21,18 +21,17 @@ Servon 的免编译安装包流水线：自动检测各服务最新版本 → �
 | 清单唯一源 | 应用仓库 `src-tauri/src/manifest/builtin/*.toml` → 本仓库 `packaging/manifests/`（同步快照） |
 
 - 构建 / 重定位 / 依赖闭包 / 发布逻辑的问题在**本仓库**修；
-- 清单语义（`?if:` 条件参数、`requires_libs`、`openssl_quic` 探测）两侧必须一致，改一侧要同步另一侧；
+- 清单语义（`?if:` 条件参数、`requires_libs`、`openssl_quic` 探测、Web `default_page` / `https_guard` / `server_tokens` 字段）两侧必须一致，改一侧要同步另一侧；
+- 清单修改后必须用 `node packaging/sync-manifests.mjs --from ../Servon/src-tauri/src/manifest/builtin` 同步 `packaging/manifests` 并推送，发布前用 `diff -r` 校验逐字节一致；
 - 改了产物格式或依赖处理，需要说明「哪些平台要 `force` 重建」。
 
 ## 在 Servon 里使用
 
-设置 → 自定义版本源（JSON 索引）→ 填
+Servon 默认已预置官方预编译源（`https://github.com/LuckyDeepSea/Servon-Prebuilt/releases/download/prebuilt/index.json`，
+并内置 Ed25519 公钥校验 `index.json.sig`），启动后在设置 → 版本发现 / 清单源中可直接刷新，无需手动添加自定义版本源。
+如需自行镜像，可在设置 → 版本源中新增自定义索引地址（未配置固定 SHA-256 / 公钥的源只信任 TLS，建议使用官方预置源）。
 
-```text
-https://github.com/LuckyDeepSea/Servon-Prebuilt/releases/download/prebuilt/index.json
-```
-
-→ 刷新版本源。之后这些服务的版本行会多出「免编译」能力，安装对话框里可选免编译（直接用本仓库产物）
+刷新后这些服务的版本行会多出「免编译」能力，安装对话框里可选免编译（直接用本仓库产物）
 或源码编译（本地下载源码构建）。
 
 ## Release 形态
