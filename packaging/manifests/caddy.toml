@@ -93,6 +93,34 @@ template = '''
 }
 
 import {{ paths.etc }}/sites-enabled/*.caddyfile
+
+# 默认停放页（HTTP）：未匹配到站点的请求显示 Servon 页面
+{% for port in http_listen_ports %}
+:{{ port }} {
+{% if default_page_enabled %}
+    root * {{ default_page_dir }}
+    rewrite * /index.html
+    file_server
+{% else %}
+    respond "Servon" 200
+{% endif %}
+}
+{% endfor %}
+{% if https_guard_enabled %}
+# HTTPS 防跨站：默认证书兜底未匹配 SNI / IP 直连的 HTTPS 请求
+{% for port in https_listen_ports %}
+https://:{{ port }} {
+    tls {{ default_page_dir }}/default.crt {{ default_page_dir }}/default.key
+{% if default_page_enabled %}
+    root * {{ default_page_dir }}
+    rewrite * /index.html
+    file_server
+{% else %}
+    respond "Servon" 200
+{% endif %}
+}
+{% endfor %}
+{% endif %}
 '''
 
 [[config.fields]]
@@ -102,6 +130,22 @@ field_type = "boolean"
 default = false
 restart = "restart"
 description = "开启 Caddy 调试日志（输出详细请求处理信息；日常建议关闭）"
+
+[[config.fields]]
+key = "default_page"
+label = "默认停放页面"
+field_type = "boolean"
+default = true
+restart = "reload"
+description = "未匹配到站点时显示 Servon 默认停放页面；关闭后仅返回简单响应"
+
+[[config.fields]]
+key = "https_guard"
+label = "HTTPS 防跨站"
+field_type = "boolean"
+default = true
+restart = "reload"
+description = "为未匹配的 HTTPS 请求提供默认证书并显示停放页，避免落到其它站点"
 
 [latest]
 eol_api = "caddy"

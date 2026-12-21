@@ -169,12 +169,12 @@ template = '''
 ServerRoot "{{ paths.install }}"
 ServerName localhost
 # 覆盖全部被站点使用的端口（站点可以各自选端口）
-{% for port in http_ports %}
+{% for port in http_listen_ports %}
 {% for bind in binds %}
 Listen {{ bind }}:{{ port }}
 {% endfor %}
 {% endfor %}
-{% for port in https_ports %}
+{% for port in https_listen_ports %}
 {% for bind in binds %}
 Listen {{ bind }}:{{ port }}
 {% endfor %}
@@ -252,6 +252,63 @@ DocumentRoot "{{ paths.sites }}"
 LogFormat "%h %l %u %t \"%r\" %>s %b" common
 CustomLog "{{ paths.logs }}/access.log" common
 
+# 默认停放页（HTTP）：未匹配到站点的请求统一显示 Servon 页面
+{% if default_page_enabled %}
+{% for port in http_listen_ports %}
+{% for bind in binds %}
+<VirtualHost {{ bind }}:{{ port }}>
+    DocumentRoot "{{ default_page_dir }}"
+    DirectoryIndex index.html
+    <Directory "{{ default_page_dir }}">
+        Options -Indexes
+        AllowOverride None
+{% if version_ge(version, '2.4') %}
+        Require all granted
+{% else %}
+        Order allow,deny
+        Allow from all
+{% endif %}
+    </Directory>
+    RewriteEngine On
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ /index.html [L]
+</VirtualHost>
+{% endfor %}
+{% endfor %}
+{% endif %}
+
+# HTTPS 防跨站：默认证书兜底未匹配 SNI / IP 直连的 HTTPS 请求
+{% if https_guard_enabled %}
+{% for port in https_listen_ports %}
+{% for bind in binds %}
+<VirtualHost {{ bind }}:{{ port }}>
+    SSLEngine on
+    SSLCertificateFile "{{ default_page_dir }}/default.crt"
+    SSLCertificateKeyFile "{{ default_page_dir }}/default.key"
+{% if default_page_enabled %}
+    DocumentRoot "{{ default_page_dir }}"
+    DirectoryIndex index.html
+    <Directory "{{ default_page_dir }}">
+        Options -Indexes
+        AllowOverride None
+{% if version_ge(version, '2.4') %}
+        Require all granted
+{% else %}
+        Order allow,deny
+        Allow from all
+{% endif %}
+    </Directory>
+    RewriteEngine On
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ /index.html [L]
+{% else %}
+    DocumentRoot "{{ paths.sites }}"
+{% endif %}
+</VirtualHost>
+{% endfor %}
+{% endfor %}
+{% endif %}
+
 {% if version_ge(version, '2.4') %}
 IncludeOptional {{ paths.etc }}/sites-enabled/*.conf
 {% else %}
@@ -306,6 +363,22 @@ options = [
   { value = "All", label = "All（启用 .htaccess）" },
   { value = "None", label = "None（禁用 .htaccess）" },
 ]
+
+[[config.fields]]
+key = "default_page"
+label = "默认停放页面"
+field_type = "boolean"
+default = true
+restart = "reload"
+description = "未匹配到站点时显示 Servon 默认停放页面；关闭后仅返回简单响应"
+
+[[config.fields]]
+key = "https_guard"
+label = "HTTPS 防跨站"
+field_type = "boolean"
+default = true
+restart = "reload"
+description = "为未匹配的 HTTPS 请求提供默认证书并显示停放页，避免落到其它站点"
 
 [latest]
 eol_api = "apache-http-server"
