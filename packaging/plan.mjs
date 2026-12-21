@@ -598,7 +598,7 @@ console.error(`规划结果：\n  ${summary.join('\n  ')}`);
 console.error(`待构建：${matrix.length} 个（服务 × 版本）`);
 
 // GitHub Actions 矩阵
-// runner 标签：Linux 固定 22.04（glibc 2.35 基线，兼容旧发行版），其余用最新镜像
+// runner 标签：维护中默认最新镜像；EOL 分支 Linux 固定 22.04（glibc 2.35 基线，兼容旧发行版）
 const MACOS_ARM64_RUNNER = process.env.MACOS_ARM64_RUNNER || 'macos-26';
 // macos-13 已下线；Intel 标签现在是 macos-15-intel / macos-26-intel
 const MACOS_X64_RUNNER = process.env.MACOS_X64_RUNNER || 'macos-26-intel';
