@@ -582,8 +582,8 @@ catch_workers_output = yes
 decorate_workers_output = no
 {% endif %}
 clear_env = no
-# PHP 指令只在 php.ini 中按表单渲染；不在此重复写 php_admin_value，避免 FPM 池默认覆盖
-# 用户在 php.ini 的修改。需要 FPM 专属覆盖时，再在此手动添加 php_admin_value / php_value。
+; PHP 指令只在 php.ini 中按表单渲染；不在此重复写 php_admin_value，避免 FPM 池默认覆盖
+; 用户在 php.ini 的修改。需要 FPM 专属覆盖时，再在此手动添加 php_admin_value / php_value。
 '''
 
 [[config.extra_files]]
