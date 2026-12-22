@@ -9,6 +9,6 @@
     "sync-manifests": "node sync-manifests.mjs"
   },
   "dependencies": {
-    "smol-toml": "^1.3.1"
+    "smol-toml": "^1.9.1"
   }
 }
