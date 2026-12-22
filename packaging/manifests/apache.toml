@@ -77,6 +77,17 @@ openssl = [
   { formula = "openssl@3" },
 ]
 
+# 旧 Apache 2.0 的 mod_ssl 需要 OpenSSL 0.9 的 STACK 类型；Linux 上 crypt 拆到独立 libcrypt
+[[build.variable_rules]]
+var = "platform_cflags"
+below_version = "2.1"
+value = "-DSTACK=_STACK"
+
+[[build.variable_rules]]
+var = "platform_ldflags"
+os = ["linux"]
+value = "-lcrypt"
+
 [[build.steps]]
 label = "配置"
 program = "./configure"
@@ -102,7 +113,7 @@ args = [
   "?if:ver>=2.2:--enable-filter",
 ]
 cwd = "{src}"
-# 旧 Apache 2.0 的 mod_ssl 需要 OpenSSL 0.9 的 STACK 类型（{platform_cflags}）；
+# 旧 Apache 2.0 的 mod_ssl 需要 OpenSSL 0.9 的 STACK 类型（按 build.variable_rules 注入 {platform_cflags}）；
 # platform_ldflags：EOL 旧 OpenSSL 的 -L 必须排在 apr-util 自带的 OpenSSL 库路径之前，Linux 另含 -lcrypt
 env = { CFLAGS = "-O2 -g -std=gnu17 {platform_cflags} -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-pointer-types", LDFLAGS = "{platform_ldflags}" }
 timeout_secs = 900
@@ -175,7 +186,7 @@ Listen {{ bind }}:{{ port }}
 Listen {{ bind }}:{{ port }}
 {% endfor %}
 {% endfor %}
-PidFile "{{ paths.run }}/apache-{{ instance }}.pid"
+PidFile "{{ paths.run }}/{{ service }}-{{ instance }}.pid"
 ErrorLog "{{ paths.logs }}/error.log"
 LogLevel {{ fields.log_level }}
 ServerTokens {{ 'Full' if fields.server_tokens else 'Prod' }}

@@ -60,13 +60,19 @@ requires = ["cc", "make"]
 requires_libs = ["event2/event.h"]
 notes = "官方仅提供源码包，Servon 会在本地编译；Windows 使用社区预编译包"
 
+# macOS 头文件把 htonll 定义为内建宏，旧版 configure 检测不到
+[[build.variable_rules]]
+var = "platform_cflags"
+os = ["macos"]
+value = "-DHAVE_HTONLL"
+
 [[build.steps]]
 label = "配置"
 program = "./configure"
 # brew 的 libevent 是 keg-only，configure 不会自动找到，必须显式给前缀
 args = ["--prefix={prefix}", "?if:event2_prefix:--with-libevent={event2_prefix}", "?if:ver>=1.3:--disable-coverage"]
 # GNU_SOURCE 暴露 IOV_MAX；旧版 hash.h 全局变量需 -fcommon；旧代码不满足严格别名；
-# macOS 旧版 htonll 检测失败需 -DHAVE_HTONLL（由 {platform_cflags} 注入）；其余降级新编译器告警
+# macOS 旧版 htonll 检测失败需 -DHAVE_HTONLL（按 build.variable_rules 注入 {platform_cflags}）；其余降级新编译器告警
 env = { CFLAGS = "-O2 -g -std=gnu17 {platform_cflags} -D_GNU_SOURCE -fcommon -fno-strict-aliasing -Wno-error=implicit-int -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=deprecated-declarations -Wno-error=format-truncation -Wno-error=strict-prototypes -Wno-error=unused-but-set-variable" }
 cwd = "{src}"
 timeout_secs = 600

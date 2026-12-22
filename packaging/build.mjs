@@ -47,6 +47,9 @@ import {
   parseArgs,
   resolveBrewFormula,
   resolveManifestDir,
+  rewritePhpConfigScript,
+  rewritePhpizeScript,
+  validateBuildVariableRules,
 } from './common.mjs';
 
 const args = parseArgs();
@@ -80,7 +83,7 @@ if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(service)) {
   console.error(`非法 --service：${service}`);
   process.exit(1);
 }
-if (!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(version) || version.includes('..')) {
+if (!/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(version) || version.length > 64 || version.includes('..')) {
   console.error(`非法 --version：${version}`);
   process.exit(1);
 }
@@ -396,6 +399,7 @@ if (!existsSync(manifestPath)) {
   process.exit(1);
 }
 const manifest = parseToml(readFileSync(manifestPath, 'utf8'));
+validateBuildVariableRules(manifest.build, `清单 ${service}`);
 const platform = manifest.platforms?.[platformKey];
 if (!platform) {
   console.error(`清单 ${service} 没有平台 ${platformKey} 的产物模板`);
@@ -686,37 +690,17 @@ if (legacyPcre) {
   legacyVars.legacy_pcre = legacyPcre;
   console.log(`    旧版 PCRE1 前缀：${legacyVars.legacy_pcre}`);
 }
-// 平台 / 旧版本工具链兼容参数，由清单通过 {platform_cflags} / {platform_ldflags} 引用：
-// - macOS Clang 17+ 上旧 Ruby（<=3.2）会误用 C2x __has_c_attribute，需显式禁用；
-// - macOS 头文件把 htonll 定义为内建宏，旧 Memcached 检测不到，需要 -DHAVE_HTONLL；
-// - Apache 2.0 的 mod_ssl 仍使用 OpenSSL 0.9 的 STACK 类型，OpenSSL 1.0+ 已改名为 _STACK；
-// - ICU 70 默认不再把 ICU C++ 名称注入全局命名空间，PHP <7.4 需恢复 U_USING_ICU_NAMESPACE；
-const RUBY_LEGACY_CLANG_BELOW = '3.3';
-const APACHE_LEGACY_STACK_BELOW = '2.1';
-const PHP_ICU_GLOBAL_NAMESPACE_BELOW = '7.4';
-const platformCflags = [
-  ...(osFamily === 'darwin' &&
-  service === 'ruby' &&
-  compareVersions(version, RUBY_LEGACY_CLANG_BELOW) < 0
-    ? ['-Wno-builtin-macro-redefined', '-U__has_c_attribute']
-    : []),
-  ...(osFamily === 'darwin' && service === 'memcached' ? ['-DHAVE_HTONLL'] : []),
-  ...(service === 'apache' && compareVersions(version, APACHE_LEGACY_STACK_BELOW) < 0
-    ? ['-DSTACK=_STACK']
-    : []),
-  ...(service === 'php' &&
-  compareVersions(version, PHP_ICU_GLOBAL_NAMESPACE_BELOW) < 0
-    ? ['-DU_USING_ICU_NAMESPACE=1']
-    : []),
-].join(' ');
-// EOL 旧 OpenSSL 的 -L 放在 LDFLAGS 最前，避免 apr-util 自带的新版 OpenSSL 库路径抢先匹配；
-// glibc 2.34+ 将 crypt 拆到独立 libcrypt，旧 Apache 的 htpasswd 需要显式链接
-const platformLdflags = [
-  legacyOpenSsl ? `-L${join(legacyOpenSsl, 'lib')}` : '',
-  osFamily === 'linux' ? '-lcrypt' : '',
-]
-  .filter(Boolean)
-  .join(' ');
+// 平台 / 旧版本工具链兼容参数由清单 build.variable_rules 声明（与应用侧
+// services/generic.rs 使用同一套平台 + 版本条件计算），构建器只负责求值：
+// 满足全部条件时按声明顺序把 value 以空格追加到对应变量。
+const ruleVars = [];
+for (const rule of build.variable_rules ?? []) {
+  const ruleOs = rule.os ?? [];
+  if (ruleOs.length > 0 && !ruleOs.includes(PLATFORM.os)) continue;
+  if (rule.min_version && compareVersions(version, rule.min_version) < 0) continue;
+  if (rule.below_version && compareVersions(version, rule.below_version) >= 0) continue;
+  ruleVars.push([rule.var, rule.value]);
+}
 const buildVars = {
   ...vars,
   ...libVars,
@@ -724,11 +708,17 @@ const buildVars = {
   src,
   prefix,
   jobs: String(safeJobs),
-  platform_cflags: platformCflags,
-  platform_ldflags: platformLdflags,
+  platform_cflags: '',
+  // EOL 旧 OpenSSL 的 -L 放在 LDFLAGS 最前，避免 apr-util 自带的新版 OpenSSL 库路径抢先匹配；
+  // 该前缀来自本次构建环境（SERVON_LEGACY_OPENSSL），不属于清单静态规则。
+  platform_ldflags: legacyOpenSsl ? `-L${join(legacyOpenSsl, 'lib')}` : '',
   // 清单用 `?if:macos` / `?if:!macos` 区分平台（如 Apache 的 --with-z 参数）
   macos: osFamily === 'darwin' ? '1' : '',
 };
+for (const [key, value] of ruleVars) {
+  const current = buildVars[key] ?? '';
+  buildVars[key] = current ? `${current} ${value}` : value;
+}
 // Homebrew 的 apr-util 常链接 OpenSSL 3/4，apu-config 会把其 -L 路径带进 LDFLAGS，
 // 使 EOL Apache 误链新库（缺 SSLeay_version/ENGINE_* 等旧符号）；EOL 构建时包一层
 // 过滤 openssl 路径，只保留 platform_ldflags 前置的 legacy OpenSSL 路径。
@@ -920,8 +910,6 @@ for (const step of manifest.build.steps) {
 // 受管 `extension_dir` 覆盖。
 if (!dryRun && service === 'php') {
   const runtimePrefix = '$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)';
-  const hostPathToken =
-    /\/(?:opt\/homebrew|usr\/local\/(?:opt|Cellar|include|lib)|Users\/|home\/|private\/var\/folders|var\/folders|tmp\/)/;
   // 只改写脚本；链接目标由后续重定位逻辑处理
   const rewriteShebang = (file) => {
     if (!existsSync(file) || lstatSync(file).isSymbolicLink()) return;
@@ -937,68 +925,21 @@ if (!dryRun && service === 'php') {
       throw new Error(`${file} 的 shebang 无法重定位：${firstLine}`);
     }
   };
-  // php-config 的 ldflags / configure_options 可能带构建机 Homebrew 绝对路径，目标机不存在
-  const sanitizePhpConfigLine = (line) => {
-    const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/);
-    if (!match || !['ldflags', 'configure_options'].includes(match[1])) return line;
-    const tokens = match[2].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-    const kept = tokens.filter((token) => token.includes('${prefix}') || !hostPathToken.test(token));
-    return `${match[1]}="${kept.join(' ')}"`;
-  };
-
   const phpConfig = join(prefix, 'bin/php-config');
   if (!existsSync(phpConfig)) {
     throw new Error('构建产物缺少 bin/php-config，无法重定位 PHP 工具脚本');
   }
-  const configBefore = readFileSync(phpConfig, 'utf8');
-  const configPrefixLine = `prefix="${prefix}"`;
-  if (!configBefore.includes(configPrefixLine)) {
-    throw new Error('php-config 未找到预期的构建前缀定义，无法重定位');
-  }
-  const configAfter = configBefore
-    .replace(configPrefixLine, () => `prefix="${runtimePrefix}"`)
-    .split(prefix)
-    .join('${prefix}')
-    .split('\n')
-    .map(sanitizePhpConfigLine)
-    .join('\n');
+  const configAfter = rewritePhpConfigScript(
+    readFileSync(phpConfig, 'utf8'),
+    prefix,
+    runtimePrefix,
+  );
   writeFileSync(phpConfig, configAfter);
   chmodSync(phpConfig, 0o755);
 
   const phpize = join(prefix, 'bin/phpize');
   if (existsSync(phpize)) {
-    const before = readFileSync(phpize, 'utf8');
-    const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const prefixAssign = new RegExp(`^prefix=(['"])${escapeRegex(prefix)}\\1\\s*$`, 'm');
-    if (!prefixAssign.test(before)) {
-      throw new Error('phpize 未找到预期的构建前缀定义，无法重定位');
-    }
-    let after = before.replace(prefixAssign, () => `prefix="${runtimePrefix}"`);
-    const datarootAssign = /^datarootdir=(['"])(.*?)\1\s*$/m;
-    const dataMatch = after.match(datarootAssign);
-    if (dataMatch && dataMatch[2].includes(prefix)) {
-      after = after.replace(dataMatch[0], () => 'datarootdir="${prefix}/php"');
-    }
-    // phpize_replace_prefix 的 sed 匹配串需要保留构建前缀字面量（用于替换 build 文件中的旧路径），
-    // 只把它改写为安全转义版本并让运行时 prefix 也经过 sed 转义（# & \ 不会破坏替换）。
-    const replaceFn = /phpize_replace_prefix\(\)\s*\n\{[\s\S]*?\n\}/;
-    if (!replaceFn.test(after)) {
-      throw new Error('phpize 未找到 phpize_replace_prefix，无法安全重定位');
-    }
-    const sedEscapedPattern = prefix.replace(/([.\[\]^$*\\#])/g, '\\$1');
-    const safeFn = [
-      'phpize_replace_prefix()',
-      '{',
-      '  _servon_prefix=$(printf \'%s\' "$prefix" | $SED -e \'s/[\\\\&#]/\\\\&/g\')',
-      '  $SED \\',
-      `  -e "s#${sedEscapedPattern}#\${_servon_prefix}#g" \\`,
-      '  < "$phpdir/phpize.m4" > configure.ac',
-      '}',
-    ].join('\n');
-    after = after.replace(replaceFn, () => safeFn);
-    if (after.includes(prefix)) {
-      throw new Error('phpize 重定位后仍残留构建机前缀字面量');
-    }
+    const after = rewritePhpizeScript(readFileSync(phpize, 'utf8'), prefix, runtimePrefix);
     writeFileSync(phpize, after);
     chmodSync(phpize, 0o755);
   }
@@ -1453,7 +1394,7 @@ target.artifacts.push({
   skip_build: true,
   ...(minGlibc ? { min_glibc: minGlibc } : {}),
   // 平台模板的 bin 角色覆盖优先（与 Servon 端解析一致）
-  bin: { ...(manifest.bin ?? {}), ...(platform.bin ?? {}) },
+  bin: { ...(manifest.bin ?? {}), ...(platform.bin ?? {}), ...(entry?.bin ?? {}) },
 });
 if (!dryRun) writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);
 

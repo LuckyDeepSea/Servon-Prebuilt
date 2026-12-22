@@ -95,20 +95,27 @@ export const toJsRegex = (pattern, flags = '') => {
   return new RegExp(source.replace(/\(\?P</g, '(?<'), [...extra].join(''));
 };
 
-/** 版本比较：left < right（缺失段按 0 处理，与 Servon 端 version_less 一致）。 */
-const versionLess = (left, right) => {
+/** Rust `manifest::model::version_matches_range`：按 `.` 数字段前缀比较，边界为闭区间。 */
+export const versionMatchesRange = (version, minVersion, maxVersion) => {
   const parse = (value) =>
     String(value)
-      .split(/[.\-+]/)
-      .map((part) => (/^\d+$/.test(part) ? Number(part) : 0));
-  const a = parse(left);
-  const b = parse(right);
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const l = a[i] ?? 0;
-    const r = b[i] ?? 0;
-    if (l !== r) return l < r;
-  }
-  return false;
+      .split('.')
+      .map((part) => (/^\d+$/.test(part) ? BigInt(part) : 0n));
+  const actual = parse(version);
+  const cmpBound = (bound) => {
+    const expected = parse(bound);
+    for (let i = 0; i < expected.length; i += 1) {
+      const a = actual[i] ?? 0n;
+      const b = expected[i];
+      if (a < b) return -1;
+      if (a > b) return 1;
+    }
+    return 0;
+  };
+  return (
+    (!minVersion || cmpBound(minVersion) >= 0) &&
+    (!maxVersion || cmpBound(maxVersion) <= 0)
+  );
 };
 
 /**
@@ -117,11 +124,169 @@ const versionLess = (left, right) => {
  */
 export const resolveBrewFormula = (lib, version, build) => {
   for (const rule of build?.brew_formula_rules?.[lib] ?? []) {
-    if (rule.min_version && versionLess(version, rule.min_version)) continue;
-    if (rule.max_version && versionLess(rule.max_version, version)) continue;
+    if (!versionMatchesRange(version, rule.min_version, rule.max_version)) continue;
     return rule.formula;
   }
   return null;
+};
+
+const RESERVED_BUILD_VARS = new Set([
+  'src',
+  'prefix',
+  'version',
+  'version_sha',
+  'jobs',
+  'macos',
+  'source',
+]);
+
+/** 校验清单 `[[build.variable_rules]]`，语义与 Servon 端 manifest 校验保持一致。 */
+export const validateBuildVariableRules = (build, label = '清单') => {
+  const rules = build?.variable_rules ?? [];
+  if (!Array.isArray(rules)) {
+    throw new Error(`${label} 的 build.variable_rules 必须是数组`);
+  }
+  for (const rule of rules) {
+    if (!rule || typeof rule !== 'object') {
+      throw new Error(`${label} 的 build.variable_rules 条目必须是对象`);
+    }
+    const variable = typeof rule.var === 'string' ? rule.var : '';
+    if (!/^[a-z_][a-z0-9_]{0,31}$/.test(variable)) {
+      throw new Error(
+        `${label} 的 build.variable_rules 变量名「${variable}」不合法：仅允许小写字母、数字与下划线，且不能以数字开头`,
+      );
+    }
+    if (RESERVED_BUILD_VARS.has(variable)) {
+      throw new Error(
+        `${label} 的 build.variable_rules 变量名「${variable}」是保留构建变量，不能注入`,
+      );
+    }
+    const osList = rule.os ?? [];
+    if (
+      !Array.isArray(osList) ||
+      osList.some((item) => !['macos', 'linux', 'windows'].includes(item))
+    ) {
+      throw new Error(`${label} 的 build.variable_rules.os 只能包含 macos / linux / windows`);
+    }
+    for (const field of ['min_version', 'below_version']) {
+      const value = rule[field];
+      if (value === undefined || value === null) continue;
+      if (
+        typeof value !== 'string' ||
+        value.length > 64 ||
+        !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(value) ||
+        value.includes('..')
+      ) {
+        throw new Error(`${label} 的 build.variable_rules.${field}「${String(value)}」不合法`);
+      }
+    }
+    const value = rule.value;
+    if (
+      typeof value !== 'string' ||
+      !value.trim() ||
+      Buffer.byteLength(value, 'utf8') > 512 ||
+      /[\u0000-\u001f\u007f-\u009f{}]/.test(value)
+    ) {
+      throw new Error(
+        `${label} 的 build.variable_rules 值不合法（不能为空、含控制字符或花括号，且不超过 512 字节）`,
+      );
+    }
+  }
+};
+
+/**
+ * 判断一个命令行 token 是否残留构建机绝对路径（用于 sanitize 与发布校验共用同一规则）。
+ * 跳过含 URL（`https://.../home/...`）的 token，避免把合法 URL 误判为宿主路径。
+ */
+const HOST_BUILD_PATH_RE =
+  /(?:\/opt\/homebrew|\/usr\/local(?:\/(?:opt|Cellar|include|lib|bin|share|var))?|\/Users\/|\/home\/|\/root\/|\/private\/var\/folders\/|\/var\/folders\/|\/var\/build\/|\/tmp\/|\/workspace\/)/;
+
+export const tokenHasHostBuildPath = (token) =>
+  typeof token === 'string' && !token.includes('://') && HOST_BUILD_PATH_RE.test(token);
+
+const shellSingle = (text) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * 把单引号赋值里生成的前缀占位符转为双引号（PHP <=8.3 的 `extension_dir='@EXTENSION_DIR@'`
+ * 是单引号，直接替换成 `${prefix}` 不会展开，`php-config --extension-dir` 会输出字面量）。
+ * 其余特殊字符转义为双引号安全，但保留 `${prefix}` 变量展开。
+ */
+const expandSingleQuotedPrefix = (line) => {
+  const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)='([^']*)'$/);
+  if (!match || !match[2].includes('${prefix}')) return line;
+  const escaped = match[2]
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/`/g, '\\`')
+    .split('${prefix}')
+    .join('\u0000')
+    .replace(/\$/g, '\\$')
+    .replace(/\u0000/g, '${prefix}');
+  return `${match[1]}="${escaped}"`;
+};
+
+/** 重定位 `php-config`：前缀按脚本位置推导，清理构建机 ldflags/configure_options 路径。 */
+export const rewritePhpConfigScript = (before, prefix, runtimePrefix) => {
+  const configPrefixLine = `prefix="${prefix}"`;
+  if (!before.includes(configPrefixLine)) {
+    throw new Error('php-config 未找到预期的构建前缀定义，无法重定位');
+  }
+  const sanitizeLine = (line) => {
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)="(.*)"$/);
+    if (!match || !['ldflags', 'configure_options'].includes(match[1])) return line;
+    const tokens = match[2].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    const kept = tokens.filter(
+      (token) => token.includes('${prefix}') || !tokenHasHostBuildPath(token),
+    );
+    return `${match[1]}="${kept.join(' ')}"`;
+  };
+  const rewritten = before
+    .replace(configPrefixLine, () => `prefix="${runtimePrefix}"`)
+    .split(prefix)
+    .join('${prefix}')
+    .split('\n')
+    .map(expandSingleQuotedPrefix)
+    .map(sanitizeLine)
+    .join('\n');
+  if (rewritten.includes(prefix)) {
+    throw new Error('php-config 重定位后仍残留构建机前缀字面量');
+  }
+  return rewritten;
+};
+
+/** 重定位 `phpize`：前缀按脚本位置推导，重写 phpize_replace_prefix 的 sed 调用并安全转义。 */
+export const rewritePhpizeScript = (before, prefix, runtimePrefix) => {
+  const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const prefixAssign = new RegExp(`^prefix=(['"])${escapeRegex(prefix)}\\1\\s*$`, 'm');
+  if (!prefixAssign.test(before)) {
+    throw new Error('phpize 未找到预期的构建前缀定义，无法重定位');
+  }
+  let after = before.replace(prefixAssign, () => `prefix="${runtimePrefix}"`);
+  const datarootAssign = /^datarootdir=(['"])(.*?)\1\s*$/m;
+  const dataMatch = after.match(datarootAssign);
+  if (dataMatch && dataMatch[2].includes(prefix)) {
+    after = after.replace(dataMatch[0], () => 'datarootdir="${prefix}/php"');
+  }
+  const replaceFn = /phpize_replace_prefix\(\)\s*\n\{[\s\S]*?\n\}/;
+  if (!replaceFn.test(after)) {
+    throw new Error('phpize 未找到 phpize_replace_prefix，无法安全重定位');
+  }
+  const sedEscapedPattern = prefix.replace(/([.\[\]^$*\\#])/g, '\\$1');
+  const sedPatternShell = shellSingle(`s#${sedEscapedPattern}#`);
+  const safeFn = [
+    'phpize_replace_prefix()',
+    '{',
+    '  _servon_prefix=$(printf \'%s\' "$prefix" | $SED -e \'s/[\\\\&#]/\\\\&/g\')',
+    '  $SED \\',
+    `  -e ${sedPatternShell}"\${_servon_prefix}"'#g' \\`,
+    '  < "$phpdir/phpize.m4" > configure.ac',
+    '}',
+  ].join('\n');
+  after = after.replace(replaceFn, () => safeFn);
+  if (after.includes(prefix)) {
+    throw new Error('phpize 重定位后仍残留构建机前缀字面量');
+  }
+  return after;
 };
 
 /**

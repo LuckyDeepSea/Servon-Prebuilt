@@ -72,7 +72,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 读取各清单的 `[latest]` 自动发现配置，直接向官方来源要版本号：
 GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Tags（最多 8 页 / 800 个标签，与应用侧 `discover.rs` 一致）；
 `[latest].json_items`（PHP 为 `source`）会遍历条目下的文件记录并按文件名正则选中的记录（如 `.tar.gz`）配对 sha256；`json_skip_flag`（PHP 为 `museum`）会跳过对应布尔字段为 true 的 JSON 归档条目，未声明的 JSON 源不受影响。
-`[latest].checksum_url`（仅 `json`，模板支持 `{version}` 与版本 vars）用于补齐 GitHub `merge` 等来源缺少 `sha256` 的版本：PHP 按 `https://www.php.net/releases/index.php?json&version={version}` 逐版本查询并复用 `json_items` / `json_field` / `json_sha256` 抽取（占位符展开与 `build.mjs` 共用 `common.mjs::expandVars`）；查询失败或响应缺少匹配 sha 直接失败；平台模板引用 `{version_sha}` 时，任何候选缺校验和都会让规划直接失败（与 Servon 端 `discover.rs` 的补齐/排除逻辑对齐）。
+`[latest].checksum_url`（仅 `json`，模板支持 `{version}` 与版本 vars）用于补齐 GitHub `merge` 等来源缺少 `sha256` 的版本：PHP 按 `https://www.php.net/releases/index.php?json&version={version}` 逐版本查询并复用 `json_items` / `json_field` / `json_sha256` 抽取（占位符展开与 `build.mjs` 共用 `common.mjs::expandVars`）；查询失败或响应缺少匹配 sha 直接失败；平台模板引用 `{version_sha}` 时，任何候选缺校验和都会让规划直接失败（预构建规划比应用侧 `discover.rs` 更严格：应用侧发现期查询失败只告警并按平台变量缺失排除该平台，规划阶段直接失败以避免产出缺校验和产物）。
 
 | 策略 | 覆盖服务 |
 | --- | --- |
@@ -90,8 +90,8 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
   避免与系统 OpenSSL 3 的旧 API 不兼容（Linux 22.04/24.04 的 nginx EOL 1.25–1.29 因系统 OpenSSL 3.0 缺少
   QUIC API，不会启用 HTTP/3 模块）；
   旧源码还可能触发 GCC 新告警/旧归档（用 `-std=gnu17` 与针对性 `-Wno-error` 降级），清单与缓存会按实际日志继续补齐兼容。
-  构建器按平台/版本注入 `platform_cflags`（macOS 旧 Ruby（<=3.2）的 Clang 兼容参数、macOS Memcached 的 `-DHAVE_HTONLL`、Apache 2.0 的 `-DSTACK=_STACK`）与
-  `platform_ldflags`（EOL 旧 OpenSSL 的 `-L<prefix>/lib` 放在 LDFLAGS 最前，避免 apr-util 自带的 OpenSSL 路径抢先匹配；Linux 另带 `-lcrypt` 供旧 Apache htpasswd/support 工具链接）；
+  清单 `[[build.variable_rules]]` 声明平台/版本构建参数，两个构建器按同一套条件求值并展开 `{platform_cflags}`（macOS 旧 Ruby（<3.3）的 Clang 兼容参数、macOS Memcached 的 `-DHAVE_HTONLL`、Apache 2.0 的 `-DSTACK=_STACK`、PHP <7.4 的 `-DU_USING_ICU_NAMESPACE=1`）与
+  `platform_ldflags`（Linux 上的所有 Apache 2.x 都加 `-lcrypt` 供 htpasswd/support 等工具链接；预构建侧另把本次 EOL 旧 OpenSSL 的 `-L<prefix>/lib` 放到 LDFLAGS 最前，避免 apr-util 自带的 OpenSSL 路径抢先匹配）；
   EOL Apache 构建时包装 `apu-1-config` 过滤其输出中带 `openssl` 的库路径；两个构建器都注入平台变量 `macos`（macOS 为 `1`，其余为空），Apache 清单在 macOS 传 `--with-z=/usr`、Linux 传 `--with-z={zlib_prefix}`——Apache 的 `--with-z=<prefix>` 会把 `<prefix>/lib` 写进 LDFLAGS，Xcode SDK 自带的旧 `libapr-1.0.tbd` / `libaprutil-1.0.tbd` 会抢在 Homebrew APR/APU 前被链接（缺新版导出符号）；传 `/usr` 时 Apache 跳过添加 `-I/-L`，由 clang sysroot 找 zlib。Apache 2.3.x 在 configure 后修正 PCRE 兼容（PCRE 8.34+ 已移除 `pcre_info`，改用 `pcre_fullinfo(PCRE_INFO_CAPTURECOUNT)`，同 2.2/2.4）并确保 `PROGRAM_LDADD` 含 `$(PCRE_LIBS)`（旧 2.3 源码只在 `HTTPD_LDFLAGS` 即 `libmain.la` 之前带它，静态 libpcre.a 会先于 `util_pcre.o` 被扫描而无法解析符号；2.3.16 等已带则跳过）；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
   `PKG_CONFIG_PATH`，避免 Ruby `ext/openssl` 等通过 `pkg-config` 误选系统/Homebrew 的 OpenSSL 3；旧 Memcached（>=1.3）configure 加 `--disable-coverage` 避开 macOS 缺失 `-lgcov`，
   CFLAGS 增加 `-D_GNU_SOURCE -fcommon -fno-strict-aliasing`；EOL 分支还会生成由 `pkg-config`
@@ -144,14 +144,15 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
 | `build.requires` | 构建工具预检（缺失即失败） | `which` 检查；可用 `overrides.json` 的 `skip_requires` 放宽 |
 | `build.requires_libs` | 头文件探测，注入 `<库名>_prefix`；支持 `?if:<cond>:<header>` 版本条件（如 PHP <8.0 的 `gd.h`）；兼容 Debian `apr-1.0/` 与 Homebrew `apr-1/` 目录别名；PHP <8.0 使用 external libgd 避开旧 `AC_RUN_IFELSE` 探测 | 含多架构 / 版本化 include 目录与 brew 公式映射 |
 | `build.probe_prefixes` | 只认 Homebrew 公式的前缀（如 macOS 的 libiconv） | 校验头文件存在后才注入 |
-| `build.brew_formula_rules` | 按版本区间选 brew 公式（`库名 -> 规则列表`，自上而下第一条命中） | 用于「新版才支持新依赖」，如 OpenSSL 4 只兼容 PHP 8.4+；不写则按库名问 brew |
+| `build.brew_formula_rules` | 按版本区间选 brew 公式（`库名 -> 规则列表`，自上而下第一条命中；`min_version` / `max_version` 为按 `.` 数字段前缀比较的闭区间，与 Servon 端 `version_matches_range` 一致） | 用于「新版才支持新依赖」，如 OpenSSL 4 只兼容 PHP 8.4+；不写则按库名问 brew |
+| `build.variable_rules` | 按 `os` 与 `[min_version, below_version)` 条件向构建变量追加原始参数（如 `platform_cflags` / `platform_ldflags`），多条命中按空格拼接；变量名须匹配 `[a-z_][a-z0-9_]{0,31}` 且不得使用保留构建变量 `src` / `prefix` / `version` / `version_sha` / `jobs` / `macos` / `source`；版本条件与 Servon 端 `compare_versions` 一致，`build.mjs` / `plan.mjs` 在加载清单时做同一字段校验 | 与 Servon 端共用同一套求值语义，平台/旧版本编译参数不再硬编码在构建器里 |
 | `?if:<cond>:<arg>` | 条件参数：`var` / `!var` / `ver>=1.25.0` 等版本比较，支持 `&&` 组合 | 展开前校验，下载地址变量缺失即失败 |
 | `?if:jobs:-j{jobs}` | 并行度 | `min(核数, 内存GiB/2)`，上限 8 |
 | `sha256 = "{version_sha}"` | 版本级校验和 | 由 plan 传入的 `sha256` 注入 |
 | `[latest].checksum_url` | JSON 源缺校验和时按版本补齐 | `plan.mjs` 复用 JSON 记录规则，缺 `{version_sha}` 硬失败 |
 
-> 清单的 `build.steps[].env` 可引用构建器注入的 `{platform_cflags}` / `{platform_ldflags}`；
-> 它们由 `packaging/build.mjs` 与应用侧 `services/generic.rs` 使用同一套版本/平台条件计算。
+> 清单的 `build.steps[].env` 可引用 `{platform_cflags}` / `{platform_ldflags}`；
+> 它们由清单 `[[build.variable_rules]]` 声明，`packaging/build.mjs` 与应用侧 `services/generic.rs` 使用同一套版本/平台条件求值：`compare_versions` 版本比较、按声明顺序把 `value` 以空格追加到对应变量（保留变量名拒绝注入）。
 
 ## 补发产物（构建成功但发布失败时）
 
@@ -284,7 +285,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 **runner 标签会先过白名单**：`plan` job 在调用 `plan.mjs` 前把所有 runner 输入逐一对白名单校验，
 非法值直接 `::error::` 并让 job 失败（空值回落默认）。原因是 `choice` 只在 UI 里限死选项，
 **经 API 触发 `workflow_dispatch` 时 inputs 不做枚举校验**，而 `runs-on` 会直接吃这个值——
-不校验就可能把 job 派到任意标签（含 `self-hosted`）。校验通过的值写入 job outputs，
+不校验就可能把 job 派到任意标签（含 `self-hosted`）。校验通过的值写入 `steps.runners` outputs，其中 6 个同时映射为 `plan` job outputs；维护中 Linux 的两个 runner 值在 `plan` job 内直接传给 `plan.mjs` 并进入矩阵。
 `plan.mjs` 的 `matrix.os` 与各 job 的 `runs-on` 都使用校验后的值。
 
 允许的标签：
@@ -333,6 +334,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
      已打包到 `lib/` 的同一文件、字节完全相同的副本，以及构建源码树 `work/src` 内且 `prefix/lib` 已有
      安装副本的引用（如 ruby 的 `src/libruby.so`）以已安装的 `prefix/lib` 副本为准，不重复打包；
    - macOS 每条处理完立即 **`codesign -f -s -`**（arm64 必须有签名才能执行）；Linux 用 `patchelf --set-rpath`；
+   - **PHP 工具脚本**（`common.mjs::rewritePhpConfigScript` / `rewritePhpizeScript`）：`php-config` / `phpize` 的前缀改为按脚本位置推导；PHP <=8.3 的 `php-config` 使用单引号 `extension_dir='@EXTENSION_DIR@'`，替换前缀后必须把含 `${prefix}` 的单引号赋值转为双引号再展开（否则 `--extension-dir` 输出字面量 `${prefix}/...`，改名自检失败）；`phpize_replace_prefix()` 改写为构建前缀 sed 转义 + shell 单引号安全拼接 + 运行时 `# & \` 转义，并在临时改名目录后自检 `php-config --prefix/--extension-dir`、`phpize --version` 与 `phar` shebang；
    - Windows 不构建（各服务均为官方预编译或清单未声明），无需重定位；
 5. **打包**：统一 `tar.gz` + sha256（所有平台一致；bsdtar 在 macOS / Linux 上都自带）；
 6. **写索引**：每个构建 job 写自己的 `dist/index.json`，随产物一起上传为 artifact；

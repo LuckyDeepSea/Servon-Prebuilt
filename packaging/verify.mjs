@@ -28,6 +28,7 @@ import {
   isCoreSystemLib,
   isMacosSystemLib,
   parseMachO,
+  tokenHasHostBuildPath,
   validateIndexData,
   verifyIndexSignature,
 } from './common.mjs';
@@ -217,7 +218,8 @@ async function checkRelocation(target, artifact, service) {
         .split('\n')
         .filter((line) => /^(?:ldflags|configure_options)=/.test(line))
         .join('\n');
-      if (/\/(?:opt\/homebrew|usr\/local\/opt|Users\/|private\/var\/folders|var\/folders\/)/.test(configOptionLine)) {
+      const configTokens = configOptionLine.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+      if (configTokens.some(tokenHasHostBuildPath)) {
         return 'bin/php-config 的 ldflags / configure_options 残留构建机路径';
       }
       const phpizePath = join(dir, 'bin/phpize');

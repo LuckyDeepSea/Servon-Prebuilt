@@ -12,7 +12,16 @@
 import { appendFileSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
-import { ROOT, compareVersions, compareVersionsDesc, expandVars, parseArgs, resolveManifestDir, toJsRegex } from './common.mjs';
+import {
+  ROOT,
+  compareVersions,
+  compareVersionsDesc,
+  expandVars,
+  parseArgs,
+  resolveManifestDir,
+  toJsRegex,
+  validateBuildVariableRules,
+} from './common.mjs';
 
 const args = parseArgs();
 
@@ -51,6 +60,7 @@ const excludeEol = Boolean(args['exclude-eol']);
 const manifests = new Map();
 for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.toml'))) {
   const manifest = parseToml(readFileSync(join(MANIFEST_DIR, file), 'utf8'));
+  validateBuildVariableRules(manifest.build, `清单 ${file}`);
   manifests.set(manifest.id, manifest);
 }
 
@@ -598,7 +608,7 @@ console.error(`规划结果：\n  ${summary.join('\n  ')}`);
 console.error(`待构建：${matrix.length} 个（服务 × 版本）`);
 
 // GitHub Actions 矩阵
-// runner 标签：维护中默认最新镜像；EOL 分支 Linux 固定 22.04（glibc 2.35 基线，兼容旧发行版）
+// runner 标签：维护中默认最新镜像；EOL 分支 Linux 默认 ubuntu-22.04（glibc 2.35 基线，可用 EOL_LINUX_*_RUNNER / workflow 输入覆盖）
 const MACOS_ARM64_RUNNER = process.env.MACOS_ARM64_RUNNER || 'macos-26';
 // macos-13 已下线；Intel 标签现在是 macos-15-intel / macos-26-intel
 const MACOS_X64_RUNNER = process.env.MACOS_X64_RUNNER || 'macos-26-intel';

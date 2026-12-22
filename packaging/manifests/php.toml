@@ -106,6 +106,12 @@ openssl = [
   { formula = "openssl@3" },
 ]
 
+# ICU 70 默认不再把 ICU C++ 类注入全局命名空间，旧 PHP intl 依赖全局名称
+[[build.variable_rules]]
+var = "platform_cflags"
+below_version = "7.4"
+value = "-DU_USING_ICU_NAMESPACE=1"
+
 [[build.steps]]
 label = "配置"
 program = "./configure"
@@ -146,7 +152,7 @@ args = [
   "?if:macos&&ver>=7.4:LIBS=-lresolv",
 ]
 # external libgd 需要翻转常量宏（部分 libgd 头文件未导出 GD_FLIP_*）；bundled libgd 兼容；
-# ICU 68+ 默认不再导出 TRUE/FALSE，且旧 PHP 依赖 ICU 类注入全局命名空间（{platform_cflags} 含 U_USING_ICU_NAMESPACE=1）
+# ICU 68+ 默认不再导出 TRUE/FALSE，且旧 PHP 依赖 ICU 类注入全局命名空间（按 build.variable_rules 注入 {platform_cflags}，含 U_USING_ICU_NAMESPACE=1）
 env = { CPPFLAGS = "{platform_cflags} -DGD_FLIP_HORINZONTAL=1 -DGD_FLIP_VERTICAL=2 -DGD_FLIP_BOTH=3 -DU_DEFINE_FALSE_AND_TRUE=1" }
 cwd = "{src}"
 timeout_secs = 900
@@ -553,7 +559,7 @@ validate = ["?unix:{bin:fpm}", "?unix:-t", "?unix:-y", "?unix:{config}"]
 template = '''
 ; Servon 托管配置：PHP-FPM {{ version }} · 实例 {{ instance }}
 [global]
-pid = {{ paths.run }}/php-fpm-{{ instance }}.pid
+pid = {{ paths.run }}/{{ service }}-{{ instance }}.pid
 error_log = {{ paths.logs }}/fpm-error.log
 daemonize = no
 log_level = {{ fields.fpm_log_level }}
