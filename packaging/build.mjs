@@ -998,9 +998,12 @@ if (!dryRun && service === 'php') {
         },
       });
       const raw = `${phpizeProbe.stdout ?? ''}${phpizeProbe.stderr ?? ''}`;
+      // PHP <= 8.3 的 phpize --version 只打印 PHP Api Version / Zend Module Api No /
+      // Zend Extension Api No；PHP 8.4+ 才额外加 PHP Version 行。按全版本共有字段校验。
       const apiOk = /PHP Api Version:\s*\d+/.test(raw);
-      const versionOk = /PHP Version:\s*\d+\.\d+(?:\.\d+)?/.test(raw);
-      if (phpizeProbe.status !== 0 || !apiOk || !versionOk) {
+      const moduleOk = /Zend Module Api No:\s*\d+/.test(raw);
+      const extensionOk = /Zend Extension Api No:\s*\d+/.test(raw);
+      if (phpizeProbe.status !== 0 || !apiOk || !moduleOk || !extensionOk) {
         const detail = raw.trim().split('\n').slice(-2).join(' | ');
         throw new Error(`phpize 改名自检失败：${detail || `退出码 ${phpizeProbe.status}`}`);
       }

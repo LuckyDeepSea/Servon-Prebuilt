@@ -334,7 +334,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
      已打包到 `lib/` 的同一文件、字节完全相同的副本，以及构建源码树 `work/src` 内且 `prefix/lib` 已有
      安装副本的引用（如 ruby 的 `src/libruby.so`）以已安装的 `prefix/lib` 副本为准，不重复打包；
    - macOS 每条处理完立即 **`codesign -f -s -`**（arm64 必须有签名才能执行）；Linux 用 `patchelf --set-rpath`；
-   - **PHP 工具脚本**（`common.mjs::rewritePhpConfigScript` / `rewritePhpizeScript`）：`php-config` / `phpize` 的前缀改为按脚本位置推导；PHP <=8.3 的 `php-config` 使用单引号 `extension_dir='@EXTENSION_DIR@'`，替换前缀后必须把含 `${prefix}` 的单引号赋值转为双引号再展开（否则 `--extension-dir` 输出字面量 `${prefix}/...`，改名自检失败）；`phpize_replace_prefix()` 改写为构建前缀 sed 转义 + shell 单引号安全拼接 + 运行时 `# & \` 转义，并在临时改名目录后自检 `php-config --prefix/--extension-dir`、`phpize --version` 与 `phar` shebang；
+   - **PHP 工具脚本**（`common.mjs::rewritePhpConfigScript` / `rewritePhpizeScript`）：`php-config` / `phpize` 的前缀改为按脚本位置推导；PHP <=8.3 的 `php-config` 使用单引号 `extension_dir='@EXTENSION_DIR@'`，替换前缀后必须把含 `${prefix}` 的单引号赋值转为双引号再展开（否则 `--extension-dir` 输出字面量 `${prefix}/...`，改名自检失败）；`phpize_replace_prefix()` 改写为构建前缀 sed 转义 + shell 单引号安全拼接 + 运行时 `# & \` 转义，并在临时改名目录后自检 `php-config --prefix/--extension-dir`、`phpize --version` 的 `PHP Api Version` / `Zend Module Api No`（旧版无 `PHP Version` 行）与 `phar` shebang；
    - Windows 不构建（各服务均为官方预编译或清单未声明），无需重定位；
 5. **打包**：统一 `tar.gz` + sha256（所有平台一致；bsdtar 在 macOS / Linux 上都自带）；
 6. **写索引**：每个构建 job 写自己的 `dist/index.json`，随产物一起上传为 artifact；
