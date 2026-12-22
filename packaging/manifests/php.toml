@@ -860,11 +860,6 @@ name = "OPcache"
 kind = "bundled"
 
 [[extensions]]
-id = "sodium"
-name = "Sodium"
-kind = "bundled"
-
-[[extensions]]
 id = "fileinfo"
 name = "Fileinfo"
 kind = "bundled"
@@ -872,6 +867,46 @@ kind = "bundled"
 [[extensions]]
 id = "phar"
 name = "Phar"
+kind = "bundled"
+
+[[extensions]]
+id = "pdo_sqlite"
+name = "PDO SQLite"
+kind = "bundled"
+
+[[extensions]]
+id = "sqlite3"
+name = "SQLite3"
+kind = "bundled"
+
+[[extensions]]
+id = "dom"
+name = "DOM"
+kind = "bundled"
+
+[[extensions]]
+id = "xml"
+name = "XML"
+kind = "bundled"
+
+[[extensions]]
+id = "simplexml"
+name = "SimpleXML"
+kind = "bundled"
+
+[[extensions]]
+id = "xmlreader"
+name = "XMLReader"
+kind = "bundled"
+
+[[extensions]]
+id = "xmlwriter"
+name = "XMLWriter"
+kind = "bundled"
+
+[[extensions]]
+id = "iconv"
+name = "iconv"
 kind = "bundled"
 
 [[extensions]]
@@ -1023,6 +1058,88 @@ kind = "pecl"
 package = "vips"
 ini = "extension=vips.so"
 notes = "需要 libvips 开发库"
+
+[[extensions]]
+id = "oauth"
+name = "OAuth"
+kind = "pecl"
+package = "oauth"
+ini = "extension=oauth.so"
+
+[[extensions]]
+id = "uuid"
+name = "UUID"
+kind = "pecl"
+package = "uuid"
+ini = "extension=uuid.so"
+
+[[extensions]]
+id = "stomp"
+name = "STOMP"
+kind = "pecl"
+package = "stomp"
+ini = "extension=stomp.so"
+
+[[extensions]]
+id = "xlswriter"
+name = "XLSXWriter"
+kind = "pecl"
+package = "xlswriter"
+ini = "extension=xlswriter.so"
+notes = "需要 zlib 开发库"
+
+[[extensions]]
+id = "opentelemetry"
+name = "OpenTelemetry"
+kind = "pecl"
+package = "opentelemetry"
+ini = "extension=opentelemetry.so"
+
+[[extensions]]
+id = "event"
+name = "Event"
+kind = "pecl"
+package = "event"
+ini = "extension=event.so"
+notes = "需要 libevent 开发库"
+
+[[extensions]]
+id = "ev"
+name = "Ev"
+kind = "pecl"
+package = "ev"
+ini = "extension=ev.so"
+notes = "需要 libev 开发库"
+
+[[extensions]]
+id = "gnupg"
+name = "GnuPG"
+kind = "pecl"
+package = "gnupg"
+ini = "extension=gnupg.so"
+notes = "需要 gpgme 开发库"
+
+[[extensions]]
+id = "zstd"
+name = "Zstd"
+kind = "pecl"
+package = "zstd"
+ini = "extension=zstd.so"
+notes = "需要 libzstd 开发库"
+
+[[extensions]]
+id = "mailparse"
+name = "Mailparse"
+kind = "pecl"
+package = "mailparse"
+ini = "extension=mailparse.so"
+
+[[extensions]]
+id = "ioncube"
+name = "ionCube Loader"
+kind = "manual"
+ini = "zend_extension=ioncube_loader.so"
+notes = "闭源 Zend 扩展（不在 PECL）：请从 ionCube 官网下载与当前平台 / PHP 版本匹配的 loader，重命名为 ioncube_loader.so 放入本实例 PHP 扩展目录后点击启用"
 
 # ---------------------------------------------------------------- 配套工具
 [[tools]]
