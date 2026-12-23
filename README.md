@@ -3,7 +3,7 @@
 Servon 的免编译安装包流水线：自动检测各服务最新版本 → 在 4 个平台上构建 → 发布到 Releases，
 并产出 Servon「自定义版本源（JSON 索引）」可直接消费的 `index.json`。
 
-- 构建平台：macOS x64 / arm64、Linux x64 / arm64（Windows 各服务均为官方预编译或清单未声明，不构建）
+- 构建平台：macOS x64 / arm64、Linux x64 / arm64（Windows 不构建：`build.mjs` 拒绝 `win32` / `windows`，`plan.mjs` 不排 Windows job）
 - **与应用仓库的关系**：应用侧 `src-tauri/src/manifest/builtin/*.toml` 是唯一清单源，本仓库用
   `packaging/sync-manifests.mjs` 同步快照到 `packaging/manifests/`；构建脚本读的是快照，
   所以「清单语义」两边完全一致，不需要各写一套

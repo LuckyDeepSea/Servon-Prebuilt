@@ -24,6 +24,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   lstatSync,
   chmodSync,
@@ -45,10 +46,12 @@ import {
   isCoreSystemLib,
   isMacosSystemLib,
   parseArgs,
+  parseMachO,
   resolveBrewFormula,
   resolveManifestDir,
   rewritePhpConfigScript,
   rewritePhpizeScript,
+  validateArchiveEntries,
   validateBuildVariableRules,
 } from './common.mjs';
 
@@ -75,7 +78,7 @@ if (!dryRun && !baseUrl) {
 }
 
 if (!service || !version) {
-  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux|win32] [--arch arm64|x64] [--out dist] [--base-url https://...] [--dry-run]');
+  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux] [--arch arm64|x64] [--out dist] [--base-url https://...] [--dry-run]');
   process.exit(1);
 }
 // CLI 参数会拼进工作目录 / 产物文件名 / URL：拒绝越界与奇怪字符
@@ -100,6 +103,16 @@ if (!['arm64', 'x64', 'aarch64', 'x86_64'].includes(arch)) {
 // 之前传 `--os macos` 时 PLATFORM.os 正确但重定位分支只认原始 os === 'darwin'，
 // 整段依赖收集 / rpath 改写 / 自检会被静默跳过。
 const osFamily = os === 'macos' ? 'darwin' : os === 'windows' ? 'win32' : os;
+if (osFamily === 'win32') {
+  console.error('Windows 不构建预编译包（各服务官方预编译或清单未声明），不支持 --os windows / win32');
+  process.exit(1);
+}
+// macOS 产物统一部署目标，避免不同 runner / 上游编译参数产出不同 minos
+const MACOS_DEPLOYMENT_TARGET =
+  osFamily === 'darwin' ? (process.env.MACOSX_DEPLOYMENT_TARGET ?? '11.0') : null;
+if (MACOS_DEPLOYMENT_TARGET) {
+  process.env.MACOSX_DEPLOYMENT_TARGET = MACOS_DEPLOYMENT_TARGET;
+}
 // 统一用 tar.gz：Servon 的解压器在 Windows 上同样支持，省掉 zip 依赖
 const PLATFORM = {
   darwin: { os: 'macos', archive: 'tar.gz' },
@@ -286,12 +299,8 @@ const LIB_ROOTS = [
   '/usr/include/postgresql',
   '/usr/local/include',
   '/opt/homebrew/include',
-  '/usr/local/opt/openssl/include',
-  '/opt/homebrew/opt/openssl/include',
-  '/usr/local/opt/openssl@4/include',
-  '/opt/homebrew/opt/openssl@4/include',
-  '/usr/local/opt/openssl@3/include',
-  '/opt/homebrew/opt/openssl@3/include',
+  // OpenSSL 由清单公式规则 / BREW_FORMULA 探测后通过 brewRoots 注入；不再硬编码 @3/@4 根，
+  // 避免显式公式未命中时跨 major 误命中（与主仓库 probe_libs ROOTS 一致）。
 ];
 
 /**
@@ -617,14 +626,50 @@ if (!dryRun) {
   console.log('  解压…');
   rmSync(src, { recursive: true, force: true });
   mkdirSync(src, { recursive: true });
+  // 解压前拒绝绝对路径 / `..` / 反斜杠条目，避免源码归档写到工作目录之外
+  let archiveEntries;
+  if (tarball.endsWith('.zip')) {
+    const hasUnzip = spawnSync('which', ['unzip'], { encoding: 'utf8' }).status === 0;
+    const listing = spawnSync(
+      hasUnzip ? 'unzip' : 'tar',
+      hasUnzip ? ['-Z1', tarball] : ['-tf', tarball],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+    if (listing.status !== 0) throw new Error(`无法读取源码归档列表：${listing.stderr?.trim() || tarball}`);
+    archiveEntries = listing.stdout.split('\n');
+  } else {
+    const listing = spawnSync('tar', ['-tf', tarball], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (listing.status !== 0) throw new Error(`无法读取源码归档列表：${listing.stderr?.trim() || tarball}`);
+    archiveEntries = listing.stdout.split('\n');
+  }
+  validateArchiveEntries(archiveEntries, `源码归档 ${basename(tarball)}`);
   // zip：优先 unzip（GNU tar 不认 zip），没有再用 bsdtar
   if (tarball.endsWith('.zip')) {
     const hasUnzip = spawnSync('which', ['unzip'], { encoding: 'utf8' }).status === 0;
     if (hasUnzip) run('unzip', ['-q', tarball, '-d', src]);
     else run('tar', ['-xf', tarball, '-C', src]);
   } else {
-    run('tar', ['-xf', tarball, '-C', src]);
+    run('tar', ['-xf', tarball, '-C', src, '--no-same-owner']);
   }
+  // 解压后校验符号链接不得指向源码根之外（防链式越界）
+  const validateExtractedLinks = (root) => {
+    for (const file of walk(root)) {
+      const meta = lstatSync(file);
+      if (!meta.isSymbolicLink()) continue;
+      const target = readlinkSync(file);
+      if (target.startsWith('/')) {
+        throw new Error(`源码归档符号链接指向绝对路径：${relative(root, file)} -> ${target}`);
+      }
+      const resolved = resolve(dirname(file), target);
+      if (resolved !== root && !resolved.startsWith(`${root}/`)) {
+        throw new Error(`源码归档符号链接越界：${relative(root, file)} -> ${target}`);
+      }
+    }
+  };
+  validateExtractedLinks(src);
   // 多数源码包会多一层目录
   const inner = readdirSync(src);
   if (inner.length === 1 && statSync(join(src, inner[0])).isDirectory()) {
@@ -1388,6 +1433,24 @@ if (osFamily === 'linux' && !dryRun) {
   const value = (probe.stdout ?? '').trim().split(/\s+/).pop();
   if (probe.status === 0 && /^\d+(\.\d+)*$/.test(value ?? '')) minGlibc = value;
 }
+// macOS：从产物 Mach-O 的 LC_BUILD_VERSION / LC_VERSION_MIN_MACOSX 取最高 minos；
+// 无法解析时回退统一部署目标配置
+let minMacos;
+if (osFamily === 'darwin' && !dryRun) {
+  const versions = [];
+  if (existsSync(prefix)) {
+    for (const file of walk(prefix)) {
+      try {
+        const macho = parseMachO(readFileSync(file));
+        if (macho?.minos) versions.push(macho.minos);
+      } catch {
+        // 非 Mach-O / 不可读文件跳过
+      }
+    }
+  }
+  versions.sort((a, b) => compareVersions(a, b));
+  minMacos = versions[versions.length - 1] ?? MACOS_DEPLOYMENT_TARGET ?? undefined;
+}
 
 target.artifacts.push({
   os: PLATFORM.os,
@@ -1396,6 +1459,7 @@ target.artifacts.push({
   sha256,
   skip_build: true,
   ...(minGlibc ? { min_glibc: minGlibc } : {}),
+  ...(minMacos ? { min_macos: minMacos } : {}),
   // 平台模板的 bin 角色覆盖优先（与 Servon 端解析一致）
   bin: { ...(manifest.bin ?? {}), ...(platform.bin ?? {}), ...(entry?.bin ?? {}) },
 });

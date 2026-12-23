@@ -33,7 +33,7 @@ dist/
 ```
 
 索引里的每个产物都带 `sha256` 与 `skip_build: true`，Servon 会按免编译安装并校验；
-`validateIndexData` 还会校验 URL 控制字符/authority（仅允许 https，回环地址允许 http）、布尔字段类型、`min_glibc` 与 `notes`/`release_date` 类型，
+`validateIndexData` 还会校验 URL 控制字符/authority（仅允许 https，回环地址允许 http，拒绝 authority 中的 `@` / `\\`）、版本 vars 键值（与主仓库 `is_safe_template_var` 同规则）、`sources` 标记、布尔字段类型、`min_glibc` / `min_macos` 与 `notes`/`release_date` 类型，
 确保发布前 `verify.mjs` 通过的索引能被应用侧 `validate_remote` 接受。
 
 ## 用法
@@ -59,13 +59,18 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | 参数 | 说明 |
 | --- | --- |
 | `--service` / `--version` | 必填：服务 id 与版本号 |
-| `--os` / `--arch` | `darwin` / `linux` / `win32`（也接受平台键 `macos` / `windows`，脚本归一化），`arm64` / `x64` |
+| `--os` / `--arch` | `darwin` / `linux`（也接受平台键 `macos`；Windows 不构建，`win32` / `windows` 直接拒绝），`arm64` / `x64` |
 | `--plan <文件>` | plan 产出的 JSON（提供模板变量与源码校验和），CI 必传 |
 | `--manifests <目录>` | 清单快照目录（默认 `packaging/manifests`） |
 | `--out <目录>` | 产物目录（默认 `packaging/dist`） |
 | `--base-url <前缀>` | **非 dry-run 必填**：写进索引的下载地址前缀 |
 | `--var k=v` | 追加/覆盖模板变量 |
 | `--dry-run` | 跳过下载、解压、构建、可重定位、打包与写索引（不建目录），只打印计划与构建命令；**仍会校验参数 / 模板变量，并执行构建工具预检、overrides 解析和依赖库头文件探测**（缺工具、缺头文件或 brew 公式未安装时同样报错） |
+
+- **元数据**：`merge-index.mjs` 对同版本条目合并 `vars` / `bin` / `exclude` 并保留/更新 `sha256` / `release_date` / `notes` / `sources`；合并后再次执行 `validateIndexData` 后才写盘。
+- **自动发现的探活**：`plan.mjs` 支持 `[latest].verify_url`（最新 30 个候选做 Range 探活，4xx 丢弃、网络/5xx 保留）与 `verify_platforms`（逐平台探活，不存在平台写入 `exclude`，矩阵与已构建跳过判断均排除该平台）；内置清单中版本级 `vars` / `sha256` / `exclude` 优先于发现模板。
+- **macOS 部署目标**：构建统一注入 `MACOSX_DEPLOYMENT_TARGET`（默认 `11.0`，可由环境覆盖），产物索引记录 `min_macos`（从 Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_MACOSX` 取最高值，回退部署目标）；`verify.mjs` 校验每个 Mach-O 的 `minos` 不高于索引声明的 `min_macos`。
+- **归档安全**：源码归档与发布后校验归档在解压前先列出条目并校验路径（拒绝绝对路径、`..`、反斜杠、盘符与控制字符）；源码解压后额外校验符号链接不指向源码根之外。
 
 ## 自动检测最新版本（`plan.mjs`）
 

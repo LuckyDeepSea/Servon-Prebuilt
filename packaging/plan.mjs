@@ -17,6 +17,7 @@ import {
   compareVersions,
   compareVersionsDesc,
   expandVars,
+  isSafeHttpUrl,
   parseArgs,
   resolveManifestDir,
   toJsRegex,
@@ -99,6 +100,28 @@ const fetchText = async (url) => {
   });
   if (!response.ok) throw new Error(`${url} → HTTP ${response.status}`);
   return response.text();
+};
+
+/** 与主仓库 discover 一致的轻量产物探活：2xx/3xx 存在，4xx 视为不存在，5xx/网络异常返回未知。 */
+const probeUrl = async (url) => {
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { 'user-agent': 'servon-prebuilt', range: 'bytes=0-0' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15_000),
+    });
+    try {
+      await response.body?.cancel();
+    } catch {
+      // 忽略关闭响应体失败
+    }
+    if (response.status >= 200 && response.status < 400) return true;
+    if (response.status >= 400 && response.status < 500) return false;
+    return null;
+  } catch {
+    return null;
+  }
 };
 
 /** 目录页：按正则抓版本号（命名分组 `version`）。 */
@@ -537,9 +560,62 @@ for (const manifest of manifests.values()) {
   const entries = [...merged.values()].sort((a, b) =>
     compareVersionsDesc(a.version, b.version),
   );
+  // 已在内置清单中的版本沿用版本级 vars / sha256 / exclude（如 mysql 5.7 的旧包命名与排除平台），
+  // 避免发现模板（统一 macos=15）覆盖版本特定变量
+  for (const entry of entries) {
+    const builtin = (manifest.versions ?? []).find((item) => item.version === entry.version);
+    if (!builtin) continue;
+    entry.vars = { ...(entry.vars ?? {}), ...(builtin.vars ?? {}) };
+    if (!entry.sha256 && builtin.sha256) entry.sha256 = builtin.sha256;
+    entry.exclude = [...new Set([...(entry.exclude ?? []), ...(builtin.exclude ?? [])])];
+  }
   const minLine = deriveFloorLine(minVersionOverrides.get(id) ?? defaultFloor, entries);
   const newest = entries[0]?.version ?? '';
-  const candidates = selectEntriesByMinLine(entries, minLine, perLine);
+  let candidates = selectEntriesByMinLine(entries, minLine, perLine);
+  // verify_url：探测源码 / 二进制包是否存在（取最新 30 个候选，与主仓库发现口径一致）
+  if (manifest.latest.verify_url) {
+    const base = manifest.sources?.[0]?.base ?? '';
+    const kept = [];
+    for (const [index, entry] of candidates.entries()) {
+      if (index >= 30) {
+        kept.push(entry);
+        continue;
+      }
+      const url = expandVars(manifest.latest.verify_url, {
+        ...(entry.vars ?? {}),
+        version: entry.version,
+        source: base,
+      });
+      if (!url || !isSafeHttpUrl(url) || /\{[a-z_]+\}/.test(url)) {
+        kept.push(entry);
+        continue;
+      }
+      const exists = await probeUrl(url);
+      if (exists === false) {
+        console.error(`  ⚠ ${id} ${entry.version} 产物不可用，跳过：${url}`);
+        continue;
+      }
+      kept.push(entry);
+    }
+    candidates = kept;
+  }
+  // verify_platforms：逐平台探活，上游停止发布的平台写入 exclude
+  if (manifest.latest.verify_platforms && manifest.sources?.length) {
+    const base = manifest.sources[0].base ?? '';
+    for (const entry of candidates) {
+      const vars = { ...(entry.vars ?? {}), version: entry.version, source: base };
+      for (const [key, template] of Object.entries(manifest.platforms ?? {})) {
+        if ((entry.exclude ?? []).includes(key)) continue;
+        const url = expandVars(template.url ?? '', vars);
+        if (!url || !isSafeHttpUrl(url) || /\{[a-z_]+\}/.test(url)) continue;
+        const exists = await probeUrl(url);
+        if (exists === false) {
+          entry.exclude = [...new Set([...(entry.exclude ?? []), key])];
+          console.error(`  ⚠ ${id} ${entry.version} 平台产物不可用，排除 ${key}`);
+        }
+      }
+    }
+  }
   const maintainedEntries = [];
   const eolEntries = [];
   for (const entry of candidates) {
@@ -576,7 +652,7 @@ for (const manifest of manifests.values()) {
   );
 
   const buildable = Object.entries(manifest.platforms ?? {})
-    .filter(([, tpl]) => !tpl.skip_build)
+    .filter(([key, tpl]) => SUPPORTED_PLATFORMS.has(key) && !tpl.skip_build)
     .map(([key]) => key);
   const addTrack = (list, track) => {
     for (const entry of list) {
@@ -592,6 +668,7 @@ for (const manifest of manifests.values()) {
         version: entry.version,
         vars: entry.vars,
         sha256: entry.sha256,
+        exclude: entry.exclude ?? [],
       });
     }
   };
@@ -623,12 +700,17 @@ const EOL_MACOS_X64_RUNNER = process.env.EOL_MACOS_X64_RUNNER || 'macos-15-intel
 const EOL_LINUX_X64_RUNNER = process.env.EOL_LINUX_X64_RUNNER || 'ubuntu-22.04';
 const EOL_LINUX_ARM_RUNNER = process.env.EOL_LINUX_ARM_RUNNER || 'ubuntu-22.04-arm';
 
+const SUPPORTED_PLATFORMS = new Set([
+  'macos-x86_64',
+  'macos-aarch64',
+  'linux-x86_64',
+  'linux-aarch64',
+]);
 const targetsFor = (macX64, macArm64, linuxX64, linuxArm) => [
   { os: macX64, target_os: 'darwin', arch: 'x64', key: 'macos-x86_64' },
   { os: macArm64, target_os: 'darwin', arch: 'arm64', key: 'macos-aarch64' },
   { os: linuxX64, target_os: 'linux', arch: 'x64', key: 'linux-x86_64' },
   { os: linuxArm, target_os: 'linux', arch: 'arm64', key: 'linux-aarch64' },
-  { os: 'windows-latest', target_os: 'win32', arch: 'x64', key: 'windows-x86_64' },
 ];
 const TARGETS_BY_TRACK = {
   maintained: targetsFor(MACOS_X64_RUNNER, MACOS_ARM64_RUNNER, LINUX_X64_RUNNER, LINUX_ARM_RUNNER),
@@ -638,10 +720,16 @@ const TARGETS_BY_TRACK = {
 const jobs = [];
 for (const item of matrix) {
   const manifest = manifests.get(item.service);
+  const planned = planEntries.find(
+    (entry) => entry.service === item.service && entry.version === item.version,
+  );
+  const excludedPlatforms = new Set(planned?.exclude ?? []);
   for (const target of TARGETS_BY_TRACK[item.track]) {
     const platform = manifest.platforms?.[target.key];
     // 清单没有该平台（如 apache/memcached/ruby 无 Windows）→ 不排任务
     if (!platform) continue;
+    // 上游平台产物被 verify_platforms 判定不存在 → 不排任务
+    if (excludedPlatforms.has(target.key)) continue;
     // 官方已提供预编译产物（skip_build）→ 无需构建
     if (platform.skip_build) continue;
     // 该平台已有产物 → 只补缺失的平台，不整版重编

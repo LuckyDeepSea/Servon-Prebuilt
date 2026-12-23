@@ -27,6 +27,8 @@ export const BREW_FORMULA = {
   pcre2: ['pcre2'],
   'pcre2-config': ['pcre2'],
   'apr-1.0': ['apr'],
+  'apr-1': ['apr'],
+  'apu-1': ['apr-util'],
   'apr-1-config': ['apr'],
   'apu-1-config': ['apr-util'],
   'pkg-config': ['pkg-config'],
@@ -451,6 +453,8 @@ const MACHO_DYLIB_CMDS = new Set([
 ]);
 const LC_ID_DYLIB = 0x0d;
 const LC_RPATH = 0x8000001c;
+const LC_VERSION_MIN_MACOSX = 0x24;
+const LC_BUILD_VERSION = 0x32;
 
 function readCString(buf, start, end) {
   if (start < 0 || start >= buf.length) return null;
@@ -486,6 +490,7 @@ export function parseMachO(buf) {
   }
   const deps = new Set();
   const rpaths = new Set();
+  const minosSet = new Set();
   let found = false;
   for (const slice of slices) {
     if (slice.length < 28) continue;
@@ -517,6 +522,12 @@ export function parseMachO(buf) {
       } else if (cmd === LC_RPATH) {
         const rp = readCString(slice, off + u32(off + 8), off + cmdsize);
         if (rp) rpaths.add(rp);
+      } else if (cmd === LC_VERSION_MIN_MACOSX || cmd === LC_BUILD_VERSION) {
+        const version = cmd === LC_VERSION_MIN_MACOSX ? u32(off + 8) : u32(off + 12);
+        if (version) {
+          const minos = `${(version >>> 16) & 0xffff}.${(version >>> 8) & 0xff}.${version & 0xff}`;
+          minosSet.add(minos);
+        }
       } else if (cmd === LC_ID_DYLIB) {
         // install name，不是依赖
       }
@@ -524,7 +535,16 @@ export function parseMachO(buf) {
     }
     found = true;
   }
-  return found ? { deps: [...deps], rpaths: [...rpaths] } : null;
+  if (!found) return null;
+  const minos = [...minosSet].sort((a, b) => {
+    const pa = a.split('.').map(Number);
+    const pb = b.split('.').map(Number);
+    for (let i = 0; i < 3; i += 1) {
+      if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+    }
+    return 0;
+  }).pop();
+  return { deps: [...deps], rpaths: [...rpaths], ...(minos ? { minos } : {}) };
 }
 
 
@@ -560,6 +580,30 @@ export function isSafeRelativePath(value) {
   );
 }
 
+/** 归档条目路径校验（tar / zip 列表与解压前共用）：拒绝绝对路径、`..`、反斜杠、盘符与控制字符。 */
+export function validateArchiveEntries(entries, label = '归档') {
+  for (const raw of entries) {
+    let entry = String(raw).trim();
+    if (!entry) continue;
+    if (entry.startsWith('./')) entry = entry.slice(2);
+    if (!entry || entry === '.') continue;
+    while (entry.endsWith('/')) entry = entry.slice(0, -1);
+    if (!entry) continue;
+    if (!isSafeRelativePath(entry)) {
+      throw new Error(`${label} 含不安全路径：${raw}`);
+    }
+  }
+}
+
+/** 版本自定义 vars 校验（与主仓库 `is_safe_template_var` 一致）。 */
+export function isSafeTemplateVar(key, value) {
+  if (['source', 'version', 'version_sha'].includes(key)) return false;
+  if (typeof key !== 'string' || typeof value !== 'string') return false;
+  if (!/^[a-z_][a-z0-9_]{0,31}$/.test(key)) return false;
+  if (!value || value.length > 128 || value.includes('..')) return false;
+  return /^[A-Za-z0-9._\-+/:@~]+$/.test(value);
+}
+
 /** http(s) URL：拒绝控制字符（含 C1）、authority 空白 / 空 host / 模板前缀。 */
 export function isSafeHttpUrl(value) {
   if (typeof value !== 'string') return false;
@@ -575,7 +619,13 @@ export function isSafeHttpUrl(value) {
   const rest = value.replace(/^https?:\/\//, '');
   const authorityEnd = rest.search(/[/?#]/);
   const authority = authorityEnd < 0 ? rest : rest.slice(0, authorityEnd);
-  return authority.length > 0 && !authority.startsWith('{') && !/\s/.test(authority);
+  return (
+    authority.length > 0 &&
+    !authority.startsWith('{') &&
+    !authority.includes('@') &&
+    !authority.includes('\\') &&
+    !/\s/.test(authority)
+  );
 }
 
 /**
@@ -642,8 +692,27 @@ export function validateIndexData(data, label = '索引') {
       if (entry.release_date !== undefined && entry.release_date !== null && typeof entry.release_date !== 'string') {
         throw new Error(`${label} 中 ${service} ${entry.version} 的 release_date 必须是字符串`);
       }
-      if (entry.vars !== undefined && (!entry.vars || typeof entry.vars !== 'object' || Array.isArray(entry.vars) || Object.values(entry.vars).some((v) => typeof v !== 'string'))) {
+      if (
+        entry.vars !== undefined &&
+        (!entry.vars ||
+          typeof entry.vars !== 'object' ||
+          Array.isArray(entry.vars) ||
+          Object.entries(entry.vars).some(([key, value]) => !isSafeTemplateVar(key, value)))
+      ) {
         throw new Error(`${label} 中 ${service} ${entry.version} 的 vars 非法`);
+      }
+      if (
+        entry.sources !== undefined &&
+        (!Array.isArray(entry.sources) ||
+          entry.sources.length > 64 ||
+          entry.sources.some(
+            (source) =>
+              typeof source !== 'string' ||
+              source.trim().length === 0 ||
+              /[\x00-\x1f\x7f]/.test(source),
+          ))
+      ) {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的来源标记非法`);
       }
       if (entry.exclude !== undefined && (!Array.isArray(entry.exclude) || entry.exclude.some((v) => typeof v !== 'string'))) {
         throw new Error(`${label} 中 ${service} ${entry.version} 的 exclude 非法`);
@@ -676,6 +745,9 @@ export function validateIndexData(data, label = '索引') {
         }
         if (artifact.min_glibc !== undefined && artifact.min_glibc !== null && (typeof artifact.min_glibc !== 'string' || !/^\d+\.\d+(?:\.\d+)?$/.test(artifact.min_glibc))) {
           throw new Error(`${label} 中 ${service} ${entry.version} 的 min_glibc 非法：${artifact.min_glibc}`);
+        }
+        if (artifact.min_macos !== undefined && artifact.min_macos !== null && (typeof artifact.min_macos !== 'string' || !/^\d+\.\d+(?:\.\d+)?$/.test(artifact.min_macos))) {
+          throw new Error(`${label} 中 ${service} ${entry.version} 的 min_macos 非法：${artifact.min_macos}`);
         }
         if (artifact.archive !== undefined && artifact.archive !== null && !['tar.gz', 'tar.xz', 'zip', 'none'].includes(artifact.archive)) {
           throw new Error(`${label} 中 ${service} ${entry.version} 的 artifact.archive 非法：${artifact.archive}`);

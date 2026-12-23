@@ -25,10 +25,12 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import {
+  compareVersions,
   isCoreSystemLib,
   isMacosSystemLib,
   parseMachO,
   tokenHasHostBuildPath,
+  validateArchiveEntries,
   validateIndexData,
   verifyIndexSignature,
 } from './common.mjs';
@@ -185,7 +187,14 @@ let checked = 0;
 async function checkRelocation(target, artifact, service) {
   const dir = mkdtempSync(join(tmpdir(), 'servon-verify-'));
   try {
-    await execFileAsync('tar', ['-xzf', target, '-C', dir], { maxBuffer: 64 * 1024 * 1024 });
+    // 解压前先校验归档条目路径，拒绝绝对路径 / `..` / 反斜杠（防归档路径穿越）
+    const { stdout: tarEntries } = await execFileAsync('tar', ['-tzf', target], {
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    validateArchiveEntries(tarEntries.split('\n'), `归档 ${basename(target)}`);
+    await execFileAsync('tar', ['-xzf', target, '-C', dir, '--no-same-owner'], {
+      maxBuffer: 64 * 1024 * 1024,
+    });
     const walk = (root, out = []) => {
       for (const name of readdirSync(root)) {
         const full = join(root, name);
@@ -292,6 +301,9 @@ async function checkRelocation(target, artifact, service) {
           continue; // 非 Mach-O（脚本 / 数据文件）
         }
         const rpathDirs = [];
+        if (macho.minos && artifact.min_macos && compareVersions(macho.minos, artifact.min_macos) > 0) {
+          return `${rel} 最低 macOS 版本 ${macho.minos} 高于索引声明 ${artifact.min_macos}`;
+        }
         for (const rp of macho.rpaths) {
           if (!(rp === '@loader_path' || rp.startsWith('@loader_path/'))) {
             return `${rel} 残留构建机 rpath：${rp}`;

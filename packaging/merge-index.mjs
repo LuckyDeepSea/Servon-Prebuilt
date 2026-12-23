@@ -75,6 +75,16 @@ if (existsSync(assetsDir)) {
           ...(hit.artifacts ?? []).filter((artifact) => !keys.has(`${artifact.os}-${artifact.arch}`)),
           ...incoming,
         ];
+        // 同版本元数据：保留历史值，但用本轮非空字段覆盖 / 合并（vars、bin、exclude、sources 等）
+        for (const field of ['sha256', 'release_date', 'notes']) {
+          if (entry[field] !== undefined) hit[field] = entry[field];
+        }
+        if (entry.sources !== undefined) hit.sources = [...entry.sources];
+        if (entry.vars !== undefined) hit.vars = { ...(hit.vars ?? {}), ...entry.vars };
+        if (entry.bin !== undefined) hit.bin = { ...(hit.bin ?? {}), ...entry.bin };
+        if (entry.exclude !== undefined) {
+          hit.exclude = [...new Set([...(hit.exclude ?? []), ...entry.exclude])];
+        }
         // 只在非默认状态时覆盖：本轮新版本一律写 `stable`，
         // 无条件覆盖会把历史 `latest` 降级成 `stable`
         if (entry.status && entry.status !== 'stable') hit.status = entry.status;
@@ -85,6 +95,7 @@ if (existsSync(assetsDir)) {
   }
 }
 
+validateIndexData(merged, out);
 writeFileSync(out, JSON.stringify(merged, null, 2));
 const services = Object.keys(merged.services);
 console.log(`  合并服务：${services.join(', ') || '（无）'}`);
