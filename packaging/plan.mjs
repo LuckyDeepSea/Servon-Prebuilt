@@ -240,12 +240,13 @@ const discoverGithub = async (spec) => {
   const take = (name) => mergeEntries(found, extractEntries(spec, String(name ?? ''), pattern));
   let releasesError = null;
 
+  const releasesPerPage = Math.min(100, Math.max(1, Number(spec.github_per_page) || 100));
   for (let page = 1; page <= 2; page += 1) {
     let releases;
     try {
       releases = JSON.parse(
         await fetchText(
-          `https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`,
+          `https://api.github.com/repos/${repo}/releases?per_page=${releasesPerPage}&page=${page}`,
         ),
       );
     } catch (error) {

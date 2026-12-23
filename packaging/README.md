@@ -33,7 +33,7 @@ dist/
 ```
 
 索引里的每个产物都带 `sha256` 与 `skip_build: true`，Servon 会按免编译安装并校验；
-`validateIndexData` 还会校验 URL 控制字符/authority、布尔字段类型、`min_glibc` 与 `notes`/`release_date` 类型，
+`validateIndexData` 还会校验 URL 控制字符/authority（仅允许 https，回环地址允许 http）、布尔字段类型、`min_glibc` 与 `notes`/`release_date` 类型，
 确保发布前 `verify.mjs` 通过的索引能被应用侧 `validate_remote` 接受。
 
 ## 用法
@@ -70,7 +70,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 ## 自动检测最新版本（`plan.mjs`）
 
 读取各清单的 `[latest]` 自动发现配置，直接向官方来源要版本号：
-GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Tags（最多 8 页 / 800 个标签，与应用侧 `discover.rs` 一致）；
+GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认 100、范围 1–100，最多 2 页），无结果时兜底 Tags（最多 8 页 / 800 个标签，与应用侧 `discover.rs` 一致）；
 `[latest].json_items`（PHP 为 `source`）会遍历条目下的文件记录并按文件名正则选中的记录（如 `.tar.gz`）配对 sha256；`json_skip_flag`（PHP 为 `museum`）会跳过对应布尔字段为 true 的 JSON 归档条目，未声明的 JSON 源不受影响。
 `[latest].checksum_url`（仅 `json`，模板支持 `{version}` 与版本 vars）用于补齐 GitHub `merge` 等来源缺少 `sha256` 的版本：PHP 按 `https://www.php.net/releases/index.php?json&version={version}` 逐版本查询并复用 `json_items` / `json_field` / `json_sha256` 抽取（占位符展开与 `build.mjs` 共用 `common.mjs::expandVars`）；查询失败或响应缺少匹配 sha 直接失败；平台模板引用 `{version_sha}` 时，任何候选缺校验和都会让规划直接失败（预构建规划比应用侧 `discover.rs` 更严格：应用侧发现期查询失败只告警并按平台变量缺失排除该平台，规划阶段直接失败以避免产出缺校验和产物）。
 
@@ -78,7 +78,7 @@ GitHub 源先查 Releases（最多 2 页，每页 100），无结果时兜底 Ta
 | --- | --- |
 | `listing`（目录页 + 正则） | apache / mariadb / nginx / node / postgresql / redis / ruby |
 | `json`（JSON 接口 + 正则） | go / java / php（php.net releases） |
-| `github`（Releases，兜底 tags） | caddy / etcd / meilisearch / memcached / python |
+| `github`（Releases，兜底 tags） | caddy / etcd / meilisearch / memcached / mysql / python |
 
 `plan.mjs` 默认按各服务内置的**单一最低发行线**（可用 `--min-versions` 按 `service=版本` 仅覆盖指定服务，版本按该服务实际 `releaseLine` 归一）过滤，再自动按清单 `[latest].eol_api`（endoflife.date）拆成维护中 / EOL 两条分支
 （全局最新始终视为维护中；`include_eol=false` / `--exclude-eol` 可只保留维护中版本；维护中版本到期转 EOL 时无需调整下限表）：

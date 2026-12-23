@@ -27,12 +27,13 @@ base = "https://cdn.mysql.com"
 region = "global"
 
 # 官方 CDN 的历史版本统一位于 /archives/mysql-<series>/ 下
+# macOS 包名随版本从 macos14 变为 macos15，由版本变量 {macos} 区分
 [platforms."macos-aarch64"]
-url = "{source}/archives/mysql-{series}/mysql-{version}-macos14-arm64.tar.gz"
+url = "{source}/archives/mysql-{series}/mysql-{version}-macos{macos}-arm64.tar.gz"
 strip_components = 1
 
 [platforms."macos-x86_64"]
-url = "{source}/archives/mysql-{series}/mysql-{version}-macos14-x86_64.tar.gz"
+url = "{source}/archives/mysql-{series}/mysql-{version}-macos{macos}-x86_64.tar.gz"
 strip_components = 1
 
 [platforms."linux-x86_64"]
@@ -52,19 +53,20 @@ bin = { server = "bin/mysqld.exe", client = "bin/mysql.exe", dump = "bin/mysqldu
 version = "8.4.3"
 status = "latest"
 release_date = "2024-10-15"
-vars = { series = "8.4" }
+vars = { series = "8.4", macos = "14" }
 
 [[versions]]
 version = "8.0.40"
 status = "stable"
 release_date = "2024-10-15"
-vars = { series = "8.0" }
+vars = { series = "8.0", macos = "14" }
 
 # 5.7 的产物命名与 8.x 不同（glibc2.12 / tar.gz），且没有 macOS 与 aarch64 包，这里显式声明
 [[versions]]
 version = "5.7.44"
 status = "eol"
 release_date = "2023-10-25"
+exclude = ["macos-aarch64", "macos-x86_64", "linux-aarch64"]
 notes = "5.7 已停止官方支持；官方未提供 macOS 与 aarch64 产物，仅保留 Linux x86_64 / Windows 用于兼容老项目"
 
 [[versions.artifacts]]
@@ -266,3 +268,15 @@ id = "url"
 name = "连接串（可粘贴到 DataGrip / TablePlus / Navicat）"
 kind = "url"
 target = "mysql://{user}:{password}@{host}:{port}"
+
+# 官方 GitHub 仓库标签（Releases 为空时退回 Tags）给出全部发行版；
+# Linux 包探活避免加入尚未发布二进制的版本；逐平台探活排除官方已停止发布的平台
+# （如 8.4.13 / 26.10.0 无 macOS x86_64 包）
+[latest]
+eol_api = "mysql"
+kind = "github"
+repo = "mysql/mysql-server"
+pattern = '(?m)^mysql-(?:cluster-)?(?P<version>\d+\.\d+\.\d+)$'
+vars_template = { series = "{major}.{minor}", macos = "15" }
+verify_url = "{source}/archives/mysql-{series}/mysql-{version}-linux-glibc2.28-x86_64.tar.xz"
+verify_platforms = true

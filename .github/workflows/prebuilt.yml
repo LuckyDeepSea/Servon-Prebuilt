@@ -416,7 +416,7 @@ jobs:
   build-eol-macos-arm64:
     name: "🏗️ EOL 构建（macOS arm64）"
     needs: [plan, warm-eol-macos-arm64]
-    if: ${{ !cancelled() && needs.plan.outputs.matrix_eol_macos_arm64 != '{"include":[]}' }}
+    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_macos_arm64 != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_eol_macos_arm64 }}
@@ -426,7 +426,7 @@ jobs:
   build-eol-macos-x64:
     name: "🏗️ EOL 构建（macOS x64）"
     needs: [plan, warm-eol-macos-x64]
-    if: ${{ !cancelled() && needs.plan.outputs.matrix_eol_macos_x64 != '{"include":[]}' }}
+    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_macos_x64 != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_eol_macos_x64 }}
@@ -436,7 +436,7 @@ jobs:
   build-eol:
     name: "🏗️ EOL 构建（Linux / 其他平台）"
     needs: [plan, warm-eol-linux-x64, warm-eol-linux-arm]
-    if: ${{ !cancelled() && needs.plan.outputs.matrix_eol_other != '{"include":[]}' }}
+    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_other != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_eol_other }}
@@ -446,7 +446,7 @@ jobs:
   build-macos-arm64:
     name: "🏗️ 构建（macOS arm64）"
     needs: [plan, warm-macos-arm64]
-    if: ${{ !cancelled() && needs.plan.outputs.matrix_macos_arm64 != '{"include":[]}' }}
+    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_macos_arm64 != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_macos_arm64 }}
@@ -456,7 +456,7 @@ jobs:
   build-macos-x64:
     name: "🏗️ 构建（macOS x64）"
     needs: [plan, warm-macos-x64]
-    if: ${{ !cancelled() && needs.plan.outputs.matrix_macos_x64 != '{"include":[]}' }}
+    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_macos_x64 != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_macos_x64 }}
@@ -477,7 +477,7 @@ jobs:
     name: "🚀 发布（合并索引 + 上传 + 校验）"
     needs: [plan, build-macos-arm64, build-macos-x64, build, build-eol-macos-arm64, build-eol-macos-x64, build-eol]
     # 部分构建失败也要把成功的产物发出去（否则一次失败会让整轮白跑）
-    if: ${{ !cancelled() && needs.plan.outputs.empty != 'true' }}
+    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.empty != 'true' }}
     runs-on: ubuntu-latest
     # 校验会把本轮产物逐个下载回来比对，产物多时需要时间
     timeout-minutes: 30

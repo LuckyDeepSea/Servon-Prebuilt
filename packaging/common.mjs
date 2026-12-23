@@ -564,6 +564,10 @@ export function isSafeRelativePath(value) {
 export function isSafeHttpUrl(value) {
   if (typeof value !== 'string') return false;
   if (!/^https?:\/\//.test(value)) return false;
+  if (/^http:\/\//.test(value)) {
+    const local = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[/?#]|$)/.test(value);
+    if (!local) return false;
+  }
   if ([...value].some((ch) => {
     const code = ch.codePointAt(0);
     return code <= 0x1f || (code >= 0x7f && code <= 0x9f);

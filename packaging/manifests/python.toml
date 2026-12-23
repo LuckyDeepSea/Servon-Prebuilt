@@ -71,4 +71,7 @@ vars = { build = "20261211" }
 eol_api = "python"
 kind = "github"
 repo = "astral-sh/python-build-standalone"
+# 每个 Release 约 991 个资产：per_page=100 单页响应约 200MB，会被 GitHub 504；
+# 每页 5 条约 10.8MB，低于 fetch_text 的 16 MiB 响应上限
+github_per_page = 5
 pattern = 'cpython-(?P<version>\d+\.\d+\.\d+)\+(?P<build>\d+)-(?:x86_64|aarch64)-apple-darwin-install_only\.tar\.gz'
