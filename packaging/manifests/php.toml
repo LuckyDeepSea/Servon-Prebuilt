@@ -113,6 +113,47 @@ below_version = "7.4"
 value = "-DU_USING_ICU_NAMESPACE=1"
 
 [[build.steps]]
+label = "适配旧版 libtool 的 macOS 11+ 部署目标（PHP < 7.4）"
+# 旧 libtool 的 Darwin 分支只识别 10.* 部署目标；统一 MACOSX_DEPLOYMENT_TARGET=11.0 后
+# allow_undefined_flag 为空，PHP 共享扩展（opcache 等）链接会因缺少 -undefined dynamic_lookup 失败
+program = "sh"
+args = ["-c", '''
+set -e
+case "{version}" in
+  5.*|7.[0-3].*) ;;
+  *) exit 0 ;;
+esac
+case "$(uname -s)" in
+  Darwin) ;;
+  *) exit 0 ;;
+esac
+python3 - <<'PY2'
+import re
+from pathlib import Path
+
+changed = 0
+for name in ("configure", "build/libtool.m4"):
+    path = Path(name)
+    if not path.is_file():
+        continue
+    text = path.read_text()
+    new_text, count = re.subn(
+        r"(?m)^(\s*)10\.\*\)",
+        lambda match: f"{match.group(1)}10.*|1[1-9].*|[2-9][0-9].*)",
+        text,
+    )
+    if count == 0:
+        raise SystemExit("未找到旧 libtool 部署目标分支：" + name)
+    path.write_text(new_text)
+    changed += count
+if changed == 0:
+    raise SystemExit("未修补任何 libtool 部署目标分支")
+PY2
+''']
+cwd = "{src}"
+timeout_secs = 120
+
+[[build.steps]]
 label = "配置"
 program = "./configure"
 args = [

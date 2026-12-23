@@ -69,7 +69,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 
 - **元数据**：`merge-index.mjs` 对同版本条目合并 `vars` / `bin` / `exclude` 并保留/更新 `sha256` / `release_date` / `notes` / `sources`；合并后再次执行 `validateIndexData` 后才写盘。
 - **自动发现的探活**：`plan.mjs` 支持 `[latest].verify_url`（最新 30 个候选做 Range 探活，4xx 丢弃、网络/5xx 保留）与 `verify_platforms`（逐平台探活，不存在平台写入 `exclude`，矩阵与已构建跳过判断均排除该平台）；内置清单中版本级 `vars` / `sha256` / `exclude` 优先于发现模板。
-- **macOS 部署目标**：构建统一注入 `MACOSX_DEPLOYMENT_TARGET`（默认 `11.0`，可由环境覆盖），产物索引记录 `min_macos`（从 Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_MACOSX` 取最高值，回退部署目标）；`verify.mjs` 校验每个 Mach-O 的 `minos` 不高于索引声明的 `min_macos`。
+- **macOS 部署目标**：构建统一注入 `MACOSX_DEPLOYMENT_TARGET`（默认 `11.0`，可由环境覆盖），产物索引记录 `min_macos`（从 Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_MACOSX` 取最高值，回退部署目标）；`verify.mjs` 校验每个 Mach-O 的 `minos` 不高于索引声明的 `min_macos`。PHP < 7.4 的旧 libtool 只识别 `10.*` 部署目标，清单在 configure 前自动把 Darwin 分支扩展到 `10.* | 1[1-9].* | [2-9][0-9].*`，避免共享扩展链接缺少 `-undefined dynamic_lookup`。
 - **归档安全**：源码归档与发布后校验归档在解压前先列出条目并校验路径（拒绝绝对路径、`..`、反斜杠、盘符与控制字符），并校验 tar 符号链接 / 硬链接目标不越出归档根；源码解压后额外校验符号链接不指向源码根之外。
 
 ## 自动检测最新版本（`plan.mjs`）
