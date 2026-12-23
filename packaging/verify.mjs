@@ -31,6 +31,7 @@ import {
   parseMachO,
   tokenHasHostBuildPath,
   validateArchiveEntries,
+  validateTarLinks,
   validateIndexData,
   verifyIndexSignature,
 } from './common.mjs';
@@ -187,11 +188,20 @@ let checked = 0;
 async function checkRelocation(target, artifact, service) {
   const dir = mkdtempSync(join(tmpdir(), 'servon-verify-'));
   try {
-    // 解压前先校验归档条目路径，拒绝绝对路径 / `..` / 反斜杠（防归档路径穿越）
+    // 解压前先校验归档条目路径与链接目标，拒绝绝对路径 / `..` / 反斜杠 / 越界链接（防归档路径穿越）
     const { stdout: tarEntries } = await execFileAsync('tar', ['-tzf', target], {
       maxBuffer: 64 * 1024 * 1024,
     });
-    validateArchiveEntries(tarEntries.split('\n'), `归档 ${basename(target)}`);
+    const { stdout: tarVerbose } = await execFileAsync('tar', ['-tvzf', target], {
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const entries = tarEntries.split('\n').filter((line) => line.trim());
+    validateArchiveEntries(entries, `归档 ${basename(target)}`);
+    validateTarLinks(
+      entries,
+      tarVerbose.split('\n').filter((line) => line.trim()),
+      `归档 ${basename(target)}`,
+    );
     await execFileAsync('tar', ['-xzf', target, '-C', dir, '--no-same-owner'], {
       maxBuffer: 64 * 1024 * 1024,
     });

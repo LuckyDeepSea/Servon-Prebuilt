@@ -1,7 +1,7 @@
 /** plan.mjs / build.mjs 共用：参数解析、清单目录解析、正则与版本比较。 */
 import { existsSync } from 'node:fs';
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** 仓库根目录（`packaging/` 的上一级）。 */
@@ -591,6 +591,49 @@ export function validateArchiveEntries(entries, label = '归档') {
     if (!entry) continue;
     if (!isSafeRelativePath(entry)) {
       throw new Error(`${label} 含不安全路径：${raw}`);
+    }
+  }
+}
+
+/**
+ * tar 归档符号链接 / 硬链接目标预检：要求 `-tf` 与 `-tvf` 行数一致，并解析链接目标；
+ * 拒绝绝对目标、反斜杠、盘符以及符号链接相对解析后越出归档根（硬链接目标按归档根相对路径校验）。
+ */
+export function validateTarLinks(entries, verboseLines, label = '归档') {
+  if (!Array.isArray(verboseLines) || verboseLines.length !== entries.length) {
+    throw new Error(`${label} 条目列表与详细列表数量不一致，拒绝解压`);
+  }
+  for (let index = 0; index < entries.length; index += 1) {
+    const line = String(verboseLines[index] ?? '').trim();
+    if (!/^[lh]/.test(line)) continue;
+    const isHardLink = line.startsWith('h');
+    const separator = line.lastIndexOf(' -> ') >= 0 ? ' -> ' : ' link to ';
+    const pos = line.lastIndexOf(separator);
+    if (pos < 0) continue;
+    const target = line.slice(pos + separator.length).trim();
+    if (
+      !target ||
+      target.startsWith('/') ||
+      target.includes('\\') ||
+      /^[A-Za-z]:/.test(target) ||
+      /[\x00-\x1f\x7f]/.test(target)
+    ) {
+      throw new Error(`${label} 含不安全链接目标：${target}`);
+    }
+    if (isHardLink) {
+      let normalizedTarget = target;
+      while (normalizedTarget.startsWith('./')) normalizedTarget = normalizedTarget.slice(2);
+      if (!isSafeRelativePath(normalizedTarget)) {
+        throw new Error(`${label} 含越界硬链接目标：${target}`);
+      }
+      continue;
+    }
+    let entry = String(entries[index] ?? '').trim();
+    if (entry.startsWith('./')) entry = entry.slice(2);
+    const baseDir = entry.includes('/') ? entry.slice(0, entry.lastIndexOf('/')) : '';
+    const resolved = posix.normalize(baseDir ? `${baseDir}/${target}` : target);
+    if (resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) {
+      throw new Error(`${label} 符号链接越出归档根：${entry} -> ${target}`);
     }
   }
 }

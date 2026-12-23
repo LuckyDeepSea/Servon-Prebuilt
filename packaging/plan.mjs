@@ -64,6 +64,13 @@ for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.to
   validateBuildVariableRules(manifest.build, `清单 ${file}`);
   manifests.set(manifest.id, manifest);
 }
+// 仅构建 macOS / Linux（Windows 官方预编译或清单未声明，不排构建 job）
+const SUPPORTED_PLATFORMS = new Set([
+  'macos-x86_64',
+  'macos-aarch64',
+  'linux-x86_64',
+  'linux-aarch64',
+]);
 
 if (args.services === true) {
   console.error('  --services 需要一个逗号分隔的服务列表');
@@ -605,6 +612,7 @@ for (const manifest of manifests.values()) {
     for (const entry of candidates) {
       const vars = { ...(entry.vars ?? {}), version: entry.version, source: base };
       for (const [key, template] of Object.entries(manifest.platforms ?? {})) {
+        if (!SUPPORTED_PLATFORMS.has(key)) continue;
         if ((entry.exclude ?? []).includes(key)) continue;
         const url = expandVars(template.url ?? '', vars);
         if (!url || !isSafeHttpUrl(url) || /\{[a-z_]+\}/.test(url)) continue;
@@ -700,12 +708,6 @@ const EOL_MACOS_X64_RUNNER = process.env.EOL_MACOS_X64_RUNNER || 'macos-15-intel
 const EOL_LINUX_X64_RUNNER = process.env.EOL_LINUX_X64_RUNNER || 'ubuntu-22.04';
 const EOL_LINUX_ARM_RUNNER = process.env.EOL_LINUX_ARM_RUNNER || 'ubuntu-22.04-arm';
 
-const SUPPORTED_PLATFORMS = new Set([
-  'macos-x86_64',
-  'macos-aarch64',
-  'linux-x86_64',
-  'linux-aarch64',
-]);
 const targetsFor = (macX64, macArm64, linuxX64, linuxArm) => [
   { os: macX64, target_os: 'darwin', arch: 'x64', key: 'macos-x86_64' },
   { os: macArm64, target_os: 'darwin', arch: 'arm64', key: 'macos-aarch64' },

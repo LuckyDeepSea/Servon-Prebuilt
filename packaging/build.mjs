@@ -52,6 +52,7 @@ import {
   rewritePhpConfigScript,
   rewritePhpizeScript,
   validateArchiveEntries,
+  validateTarLinks,
   validateBuildVariableRules,
 } from './common.mjs';
 
@@ -636,14 +637,24 @@ if (!dryRun) {
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
     if (listing.status !== 0) throw new Error(`无法读取源码归档列表：${listing.stderr?.trim() || tarball}`);
-    archiveEntries = listing.stdout.split('\n');
+    archiveEntries = listing.stdout.split('\n').filter((line) => line.trim());
   } else {
     const listing = spawnSync('tar', ['-tf', tarball], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });
     if (listing.status !== 0) throw new Error(`无法读取源码归档列表：${listing.stderr?.trim() || tarball}`);
-    archiveEntries = listing.stdout.split('\n');
+    archiveEntries = listing.stdout.split('\n').filter((line) => line.trim());
+    const verbose = spawnSync('tar', ['-tvf', tarball], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (verbose.status !== 0) throw new Error(`无法读取源码归档详细列表：${verbose.stderr?.trim() || tarball}`);
+    validateTarLinks(
+      archiveEntries,
+      verbose.stdout.split('\n').filter((line) => line.trim()),
+      `源码归档 ${basename(tarball)}`,
+    );
   }
   validateArchiveEntries(archiveEntries, `源码归档 ${basename(tarball)}`);
   // zip：优先 unzip（GNU tar 不认 zip），没有再用 bsdtar
