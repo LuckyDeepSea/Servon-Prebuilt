@@ -108,9 +108,12 @@ if (osFamily === 'win32') {
   console.error('Windows 不构建预编译包（各服务官方预编译或清单未声明），不支持 --os windows / win32');
   process.exit(1);
 }
-// macOS 产物统一部署目标，避免不同 runner / 上游编译参数产出不同 minos
+// macOS 产物统一部署目标（与 Tauri 应用最低 macOS 11.0 对齐），避免不同 runner / 上游编译参数产出不同 minos
+const DEFAULT_MACOS_DEPLOYMENT_TARGET = '11.0';
 const MACOS_DEPLOYMENT_TARGET =
-  osFamily === 'darwin' ? (process.env.MACOSX_DEPLOYMENT_TARGET ?? '11.0') : null;
+  osFamily === 'darwin'
+    ? (process.env.MACOSX_DEPLOYMENT_TARGET ?? '').trim() || DEFAULT_MACOS_DEPLOYMENT_TARGET
+    : null;
 if (MACOS_DEPLOYMENT_TARGET) {
   process.env.MACOSX_DEPLOYMENT_TARGET = MACOS_DEPLOYMENT_TARGET;
 }
