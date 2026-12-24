@@ -64,7 +64,7 @@ notes = "stable 稳定版本"
 
 [build]
 requires = ["cc", "make", "pcre2-config"]
-requires_libs = ["openssl/opensslv.h", "zlib.h", "pcre2.h"]
+requires_libs = ["openssl/opensslv.h", "zlib.h", "pcre2.h", "?if:ver<1.25.1:nghttp2/nghttp2.h"]
 notes = "HTTP/3 需要 OpenSSL >= 3.2（QUIC API）；低版本会自动跳过 --with-http_v3_module"
 
 # 较新版本支持 OpenSSL 4（HTTP/3 还需要它的 QUIC API），更老版本用 @3

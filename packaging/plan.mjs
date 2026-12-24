@@ -774,6 +774,22 @@ const groupJobs = (list) => {
 const maintained = groupJobs(jobs.filter((job) => job.track === 'maintained'));
 const eol = groupJobs(jobs.filter((job) => job.track === 'eol'));
 
+// GitHub Actions 单个 matrix 最多 256 个任务；force 全量构建前给出明确提示而不是等到 workflow 报错
+for (const [trackLabel, group] of [['维护中', maintained], ['EOL', eol]]) {
+  for (const [matrixName, matrixGroup] of Object.entries({
+    macos_arm64: group.macos_arm64,
+    macos_x64: group.macos_x64,
+    other: group.other,
+  })) {
+    if (matrixGroup.include.length > 256) {
+      console.error(
+        `${trackLabel} ${matrixName} 矩阵包含 ${matrixGroup.include.length} 个任务，超过 GitHub Actions 单矩阵 256 上限；请用 services / min_versions 缩小构建范围`,
+      );
+      process.exit(1);
+    }
+  }
+}
+
 const result = {
   macos_arm64: maintained.macos_arm64,
   macos_x64: maintained.macos_x64,

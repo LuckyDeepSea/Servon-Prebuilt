@@ -622,7 +622,9 @@ export function validateTarLinks(entries, verboseLines, label = '归档') {
     const isHardLink = line.startsWith('h');
     const separator = line.lastIndexOf(' -> ') >= 0 ? ' -> ' : ' link to ';
     const pos = line.lastIndexOf(separator);
-    if (pos < 0) continue;
+    if (pos < 0) {
+      throw new Error(`${label} 含无法解析的链接条目：${line}`);
+    }
     const target = line.slice(pos + separator.length).trim();
     if (
       !target ||

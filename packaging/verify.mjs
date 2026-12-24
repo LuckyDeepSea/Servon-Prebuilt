@@ -354,8 +354,12 @@ async function checkRelocation(target, artifact, service) {
             continue;
           }
           if (dep.startsWith('@loader_path/') || dep.startsWith('@executable_path/')) {
-            const prefix = dep.startsWith('@loader_path/') ? '@loader_path/' : '@executable_path/';
-            const resolved = resolveInside(fileDir, dep.slice(prefix.length));
+            const isExecutablePath = dep.startsWith('@executable_path/');
+            const prefix = isExecutablePath ? '@executable_path/' : '@loader_path/';
+            // `@executable_path` 相对主可执行文件所在目录（包内统一按 bin/ 解析），
+            // 不能按当前被检文件的目录解析（lib/ 下的 dylib 会被误判存在）。
+            const base = isExecutablePath ? join(dir, 'bin') : fileDir;
+            const resolved = resolveInside(base, dep.slice(prefix.length));
             if (!resolved || !existsSync(resolved)) {
               return `${rel} 依赖 ${dep} 解析失败`;
             }
