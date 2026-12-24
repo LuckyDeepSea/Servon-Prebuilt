@@ -19,6 +19,7 @@ PYTHONHOME = "{install}"
 VIRTUAL_ENV = "{data}/venvs/default"
 PATH = "{install}/bin:{data}/venvs/default/bin:$PATH"
 PIP_CACHE_DIR = "{data}/.pip-cache"
+UV_CACHE_DIR = "{data}/.uv-cache"
 
 [[sources]]
 id = "global"
@@ -75,3 +76,36 @@ repo = "astral-sh/python-build-standalone"
 # 每页 5 条约 10.8MB，低于 fetch_text 的 16 MiB 响应上限
 github_per_page = 5
 pattern = 'cpython-(?P<version>\d+\.\d+\.\d+)\+(?P<build>\d+)-(?:x86_64|aarch64)-apple-darwin-install_only\.tar\.gz'
+
+[[tools]]
+id = "uv"
+name = "uv"
+kind = "archive"
+file = "uv"
+default_version = "0.14.0"
+notes = "可选加速器：安装后优先用于虚拟环境创建与软件包管理（未安装时使用 Python 自带 venv / pip）；默认 0.14.0，可在版本框填写其他 GitHub Release 版本号"
+
+[tools.platforms."macos-aarch64"]
+url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-aarch64-apple-darwin.tar.gz"
+sha256_url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-aarch64-apple-darwin.tar.gz.sha256"
+entry = "uv-aarch64-apple-darwin/uv"
+
+[tools.platforms."macos-x86_64"]
+url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-apple-darwin.tar.gz"
+sha256_url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-apple-darwin.tar.gz.sha256"
+entry = "uv-x86_64-apple-darwin/uv"
+
+[tools.platforms."linux-x86_64"]
+url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-unknown-linux-gnu.tar.gz"
+sha256_url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-unknown-linux-gnu.tar.gz.sha256"
+entry = "uv-x86_64-unknown-linux-gnu/uv"
+
+[tools.platforms."linux-aarch64"]
+url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-aarch64-unknown-linux-gnu.tar.gz"
+sha256_url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-aarch64-unknown-linux-gnu.tar.gz.sha256"
+entry = "uv-aarch64-unknown-linux-gnu/uv"
+
+[tools.platforms."windows-x86_64"]
+url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-pc-windows-msvc.zip"
+sha256_url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-pc-windows-msvc.zip.sha256"
+entry = "uv-x86_64-pc-windows-msvc/uv.exe"
