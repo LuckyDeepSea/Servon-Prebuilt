@@ -472,18 +472,24 @@ function readCString(buf, start, end) {
  * 不是 Mach-O 时返回 null。
  */
 export function parseMachO(buf) {
-  if (buf.length < 28) return null;
+  if (buf.length < 4) return null;
   const slices = [];
   const beMagic = buf.readUInt32BE(0);
   if (beMagic === 0xcafebabe || beMagic === 0xcafebabf) {
+    if (buf.length < 8) return null;
     const count = buf.readUInt32BE(4);
     const fat64 = beMagic === 0xcafebabf;
+    if (count === 0) return null;
     for (let i = 0; i < count; i += 1) {
       const base = 8 + i * (fat64 ? 32 : 20);
-      if (base + 4 > buf.length) break;
+      const entrySize = fat64 ? 32 : 20;
+      if (base + entrySize > buf.length) return null;
       const off = fat64 ? Number(buf.readBigUInt64BE(base + 8)) : buf.readUInt32BE(base + 8);
       const size = fat64 ? Number(buf.readBigUInt64BE(base + 16)) : buf.readUInt32BE(base + 12);
-      if (off + size <= buf.length) slices.push(buf.subarray(off, off + size));
+      if (!Number.isSafeInteger(off) || !Number.isSafeInteger(size) || off <= 0 || size <= 0 || off + size > buf.length) {
+        return null;
+      }
+      slices.push(buf.subarray(off, off + size));
     }
   } else {
     slices.push(buf);
@@ -493,7 +499,7 @@ export function parseMachO(buf) {
   const minosSet = new Set();
   let found = false;
   for (const slice of slices) {
-    if (slice.length < 28) continue;
+    if (slice.length < 4) return null;
     let is64 = false;
     let le = true;
     const magicLE = slice.readUInt32LE(0);
@@ -509,20 +515,27 @@ export function parseMachO(buf) {
         le = false;
       } else continue;
     }
+    const headerSize = is64 ? 32 : 28;
+    if (slice.length < headerSize) return null;
     const u32 = (o) => (le ? slice.readUInt32LE(o) : slice.readUInt32BE(o));
     const ncmds = u32(16);
-    let off = is64 ? 32 : 28;
-    for (let i = 0; i < ncmds && off + 8 <= slice.length; i += 1) {
+    if (ncmds > 100_000) return null;
+    let off = headerSize;
+    for (let i = 0; i < ncmds; i += 1) {
+      if (off + 8 > slice.length) return null;
       const cmd = u32(off);
       const cmdsize = u32(off + 4);
-      if (cmdsize < 8 || off + cmdsize > slice.length) break;
+      if (cmdsize < 8 || off + cmdsize > slice.length) return null;
       if (MACHO_DYLIB_CMDS.has(cmd)) {
+        if (cmdsize < 12) return null;
         const name = readCString(slice, off + u32(off + 8), off + cmdsize);
         if (name) deps.add(name);
       } else if (cmd === LC_RPATH) {
+        if (cmdsize < 12) return null;
         const rp = readCString(slice, off + u32(off + 8), off + cmdsize);
         if (rp) rpaths.add(rp);
       } else if (cmd === LC_VERSION_MIN_MACOSX || cmd === LC_BUILD_VERSION) {
+        if (cmdsize < (cmd === LC_VERSION_MIN_MACOSX ? 12 : 16)) return null;
         const version = cmd === LC_VERSION_MIN_MACOSX ? u32(off + 8) : u32(off + 12);
         if (version) {
           const minos = `${(version >>> 16) & 0xffff}.${(version >>> 8) & 0xff}.${version & 0xff}`;

@@ -600,7 +600,7 @@ validate = ["?unix:{bin:fpm}", "?unix:-t", "?unix:-y", "?unix:{config}"]
 template = '''
 ; Servon 托管配置：PHP-FPM {{ version }} · 实例 {{ instance }}
 [global]
-pid = {{ paths.run }}/{{ service }}-{{ instance }}.pid
+pid = {{ paths.run }}/{{ instance_key }}.pid
 error_log = {{ paths.logs }}/fpm-error.log
 daemonize = no
 log_level = {{ fields.fpm_log_level }}

@@ -340,7 +340,12 @@ const extractJsonEntries = (spec, data) => {
   const pattern = toJsRegex(spec.pattern, 'g');
 
   if (spec.json_field) {
-    const items = spec.json_key ? [jsonPath(data, spec.json_key)] : collectObjects(data);
+    const target = spec.json_key ? jsonPath(data, spec.json_key) : data;
+    const items = Array.isArray(target)
+      ? target
+      : target && typeof target === 'object'
+        ? Object.values(target)
+        : [];
     for (const item of items) {
       // 清单可声明 `json_skip_flag`（PHP 为 `museum`）：该布尔字段为 true 的归档条目跳过，
       // 未声明的 JSON 源不做额外过滤
@@ -581,7 +586,8 @@ for (const manifest of manifests.values()) {
   let candidates = selectEntriesByMinLine(entries, minLine, perLine);
   // verify_url：探测源码 / 二进制包是否存在（取最新 30 个候选，与主仓库发现口径一致）
   if (manifest.latest.verify_url) {
-    const base = manifest.sources?.[0]?.base ?? '';
+    const preferredSources = (manifest.sources ?? []).filter((source) => source.region !== 'cn');
+    const base = (preferredSources[0] ?? manifest.sources?.[0])?.base ?? '';
     const kept = [];
     for (const [index, entry] of candidates.entries()) {
       if (index >= 30) {
@@ -608,7 +614,8 @@ for (const manifest of manifests.values()) {
   }
   // verify_platforms：逐平台探活，上游停止发布的平台写入 exclude
   if (manifest.latest.verify_platforms && manifest.sources?.length) {
-    const base = manifest.sources[0].base ?? '';
+    const preferredSources = manifest.sources.filter((source) => source.region !== 'cn');
+    const base = (preferredSources[0] ?? manifest.sources[0])?.base ?? '';
     for (const entry of candidates) {
       const vars = { ...(entry.vars ?? {}), version: entry.version, source: base };
       for (const [key, template] of Object.entries(manifest.platforms ?? {})) {
@@ -664,10 +671,11 @@ for (const manifest of manifests.values()) {
     .map(([key]) => key);
   const addTrack = (list, track) => {
     for (const entry of list) {
-      // 已有全部「需要构建的平台」产物的版本跳过
+      // 已有全部「需要构建的平台」产物的版本跳过；已排除平台（verify_platforms / 清单 exclude）不参与判断
+      const entryBuildable = buildable.filter((key) => !(entry.exclude ?? []).includes(key));
       const already =
-        buildable.length > 0 &&
-        buildable.every((key) => built.has(`${id}@${entry.version}@${key}`));
+        entryBuildable.length > 0 &&
+        entryBuildable.every((key) => built.has(`${id}@${entry.version}@${key}`));
       if (already) continue;
       matrix.push({ service: id, version: entry.version, track });
       // 交给 build.mjs 的完整条目：模板变量与源码校验和（发现时抓到的）

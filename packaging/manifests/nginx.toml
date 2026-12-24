@@ -134,7 +134,7 @@ validate = ["{bin:server}", "-t", "-c", "{config}", "-e", "{logs}/error.log"]
 template = '''
 # Servon 托管配置：Nginx {{ version }} · 实例 {{ instance }}
 worker_processes {% if fields.worker_processes == 'auto' and not version_ge(version, '1.3.8') %}1{% else %}{{ fields.worker_processes }}{% endif %};
-pid {{ paths.run }}/{{ service }}-{{ instance }}.pid;
+pid {{ paths.run }}/{{ instance_key }}.pid;
 error_log {{ paths.logs }}/error.log {{ fields.error_log_level }};
 
 events {
@@ -157,11 +157,11 @@ http {
     gzip_comp_level {{ fields.gzip_comp_level }};
     gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;
 
-    client_body_temp_path {{ paths.tmp }}/nginx-{{ service }}-{{ instance }}/client_body;
-    proxy_temp_path {{ paths.tmp }}/nginx-{{ service }}-{{ instance }}/proxy;
-    fastcgi_temp_path {{ paths.tmp }}/nginx-{{ service }}-{{ instance }}/fastcgi;
-    uwsgi_temp_path {{ paths.tmp }}/nginx-{{ service }}-{{ instance }}/uwsgi;
-    scgi_temp_path {{ paths.tmp }}/nginx-{{ service }}-{{ instance }}/scgi;
+    client_body_temp_path {{ paths.tmp }}/nginx-{{ instance_key }}/client_body;
+    proxy_temp_path {{ paths.tmp }}/nginx-{{ instance_key }}/proxy;
+    fastcgi_temp_path {{ paths.tmp }}/nginx-{{ instance_key }}/fastcgi;
+    uwsgi_temp_path {{ paths.tmp }}/nginx-{{ instance_key }}/uwsgi;
+    scgi_temp_path {{ paths.tmp }}/nginx-{{ instance_key }}/scgi;
 
     include {{ paths.etc }}/sites-enabled/*.conf;
 

@@ -176,6 +176,22 @@ if (fresh.length === 0) {
 
 // ---------- 3) 逐个下载校验（并发） ----------
 const work = mkdtempSync(join(tmpdir(), 'verify-'));
+function compareVersionRequirement(left, right) {
+  // 与主仓库 core/libs.rs::version_less 一致：缺失段补 0 比较（11.0 与 11.0.0 相等）
+  const parse = (value) =>
+    String(value)
+      .split('.')
+      .map((part) => Number.parseInt(part, 10) || 0);
+  const a = parse(left);
+  const b = parse(right);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const l = a[index] ?? 0;
+    const r = b[index] ?? 0;
+    if (l !== r) return l - r;
+  }
+  return 0;
+}
+
 let checked = 0;
 
 /**
@@ -311,7 +327,7 @@ async function checkRelocation(target, artifact, service) {
           continue; // 非 Mach-O（脚本 / 数据文件）
         }
         const rpathDirs = [];
-        if (macho.minos && artifact.min_macos && compareVersions(macho.minos, artifact.min_macos) > 0) {
+        if (macho.minos && artifact.min_macos && compareVersionRequirement(macho.minos, artifact.min_macos) > 0) {
           return `${rel} 最低 macOS 版本 ${macho.minos} 高于索引声明 ${artifact.min_macos}`;
         }
         for (const rp of macho.rpaths) {

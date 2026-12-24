@@ -17,13 +17,14 @@ runs:
       uses: actions/cache@v6
       with:
         path: ~/.servon-legacy
-        key: servon-legacy-v2-${{ runner.os }}-${{ runner.arch }}
+        key: servon-legacy-v3-${{ runner.os }}-${{ runner.arch }}
 
     - name: 构建/复用 EOL 旧依赖
       shell: bash
       env:
         IN_SERVICE: ${{ inputs.service }}
         IN_VERSION: ${{ inputs.version }}
+        MACOSX_DEPLOYMENT_TARGET: '11.0' 
       run: |
         # 仅比较数字段（版本形如 1.25.1 / 2.4.10）；低于目标返回 0
         version_lt() {

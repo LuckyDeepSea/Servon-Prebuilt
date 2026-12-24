@@ -186,7 +186,7 @@ Listen {{ bind }}:{{ port }}
 Listen {{ bind }}:{{ port }}
 {% endfor %}
 {% endfor %}
-PidFile "{{ paths.run }}/{{ service }}-{{ instance }}.pid"
+PidFile "{{ paths.run }}/{{ instance_key }}.pid"
 ErrorLog "{{ paths.logs }}/error.log"
 LogLevel {{ fields.log_level }}
 ServerTokens {{ 'Full' if fields.server_tokens else 'Prod' }}

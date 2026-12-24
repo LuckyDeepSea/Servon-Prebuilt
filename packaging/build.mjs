@@ -688,6 +688,8 @@ if (!dryRun) {
   const inner = readdirSync(src);
   if (inner.length === 1 && statSync(join(src, inner[0])).isDirectory()) {
     cpSync(join(src, inner[0]), src, { recursive: true, force: true });
+    // 归并顶层目录会改变相对链接的目录深度，归并后再校验一次链接不得越出源码根
+    validateExtractedLinks(src);
   }
 
   // 统一 mtime（必须在归并之后）：cpSync 不保留 mtime，复制顺序会让 configure.ac
