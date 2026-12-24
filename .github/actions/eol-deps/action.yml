@@ -24,7 +24,7 @@ runs:
       env:
         IN_SERVICE: ${{ inputs.service }}
         IN_VERSION: ${{ inputs.version }}
-        MACOSX_DEPLOYMENT_TARGET: '11.0' 
+        MACOSX_DEPLOYMENT_TARGET: '11.0'
       run: |
         # 仅比较数字段（版本形如 1.25.1 / 2.4.10）；低于目标返回 0
         version_lt() {
