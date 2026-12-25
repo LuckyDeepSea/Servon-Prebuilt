@@ -71,7 +71,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 - **自动发现的探活**：`plan.mjs` 支持 `[latest].verify_url`（最新 30 个候选做 Range 探活，4xx 丢弃、网络/5xx 保留）与 `verify_platforms`（逐平台探活，不存在平台写入 `exclude`，矩阵与已构建跳过判断均排除该平台）；`vars_url` + `vars_pattern` 按版本补充平台变量（如 PHP Windows `vs`，不覆盖已有 vars）；内置清单中版本级 `vars` / `sha256` / `exclude` 优先于发现模板。
 - **macOS 部署目标**：构建统一注入 `MACOSX_DEPLOYMENT_TARGET`（默认 `11.0`，可由环境覆盖），产物索引记录 `min_macos`（从 Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_MACOSX` 取最高值，回退部署目标）；`verify.mjs` 校验每个 Mach-O 的 `minos` 不高于索引声明的 `min_macos`。该环境变量是 clang / ld 的标准部署目标入口（不设置会默认指向 runner 的较新 SDK，`min_macos` 也失去 11.0 基线意义）。PHP < 7.4 的旧 libtool 只识别 `10.*` 部署目标，清单在 configure 前自动把 Darwin 分支扩展到 `10.* | 1[1-9].* | [2-9][0-9].*`，避免共享扩展链接缺少 `-undefined dynamic_lookup`；其余源码构建服务无此旧 libtool 限制（nginx / redis 非 autotools，memcached 无 libtool，ruby 固定使用 `-undefined dynamic_lookup`，apache 使用现代 APR libtool，postgresql macOS 使用官方预编译包）。
 - **构建依赖**：`build.requires_libs` 支持 `?if:<cond>:<header>` 版本条件（如 nginx `< 1.25.1` 的 HTTP/2 模块需要 `nghttp2/nghttp2.h`）；条件按与主仓库 `services/generic.rs` 相同的版本比较语义求值，`build.mjs` / `deps.mjs` 均使用该约定。
-- **归档安全**：源码归档与发布后校验归档在解压前先列出条目并校验路径（拒绝绝对路径、`..`、反斜杠、盘符与控制字符），并校验 tar 符号链接 / 硬链接目标不越出归档根；源码解压后额外校验符号链接不指向源码根之外。
+- **归档安全**：源码归档与发布后校验归档在解压前先列出条目并校验路径（拒绝绝对路径、`..`、反斜杠、盘符与控制字符），并校验 tar 符号链接 / 硬链接目标不越出归档根；源码解压后额外校验符号链接不指向源码根之外；归并源码顶层目录时原样保留相对符号链接（`verbatimSymlinks`），不解析成指向原内层目录的绝对路径。
 
 ## 自动检测最新版本（`plan.mjs`）
 

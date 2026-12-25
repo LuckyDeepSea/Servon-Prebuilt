@@ -687,8 +687,14 @@ if (!dryRun) {
   // 多数源码包会多一层目录
   const inner = readdirSync(src);
   if (inner.length === 1 && statSync(join(src, inner[0])).isDirectory()) {
-    cpSync(join(src, inner[0]), src, { recursive: true, force: true });
-    // 归并顶层目录会改变相对链接的目录深度，归并后再校验一次链接不得越出源码根
+    // verbatimSymlinks：原样保留相对链接目标；默认行为会把相对链接解析成指向原内层目录的绝对路径，
+    // 归并后会被 validateExtractedLinks 误判为越界（如 Redis 源码的 .claude/skills -> ../.skills）
+    cpSync(join(src, inner[0]), src, {
+      recursive: true,
+      force: true,
+      verbatimSymlinks: true,
+    });
+    // 归并后再校验一次链接不得越出源码根
     validateExtractedLinks(src);
   }
 
