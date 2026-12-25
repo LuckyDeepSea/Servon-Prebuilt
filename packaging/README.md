@@ -78,7 +78,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 读取各清单的 `[latest]` 自动发现配置，直接向官方来源要版本号：
 GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认 100、范围 1–100，最多 2 页），无结果时兜底 Tags（最多 8 页 / 800 个标签，与应用侧 `discover.rs` 一致）；
 `[latest].json_items`（PHP 为 `source`）会遍历条目下的文件记录并按文件名正则选中的记录（如 `.tar.gz`）配对 sha256；`json_skip_flag`（PHP 为 `museum`）会跳过对应布尔字段为 true 的 JSON 归档条目，未声明的 JSON 源不受影响。
-`[latest].checksum_url`（仅 `json`，模板支持 `{version}` 与版本 vars）用于补齐 GitHub `merge` 等来源缺少 `sha256` 的版本：PHP 按 `https://www.php.net/releases/index.php?json&version={version}` 逐版本查询并复用 `json_items` / `json_field` / `json_sha256` 抽取（占位符展开与 `build.mjs` 共用 `common.mjs::expandVars`）；查询失败或响应缺少匹配 sha 直接失败；平台模板引用 `{version_sha}` 时，任何候选缺校验和都会让规划直接失败（预构建规划比应用侧 `discover.rs` 更严格：应用侧发现期查询失败只告警并按平台变量缺失排除该平台，规划阶段直接失败以避免产出缺校验和产物）。
+`[latest].checksum_url`（仅 `json`，模板支持 `{version}` 与版本 vars）用于补齐 GitHub `merge` 等来源缺少 `sha256` 的版本：PHP 按 `https://www.php.net/releases/index.php?json&version={version}` 逐版本查询，兼容单版本根对象（`source` 直接在根下）与版本号索引响应，先按单条目解析再回落主索引遍历，并复用 `json_items` / `json_field` / `json_sha256` 抽取（占位符展开与 `build.mjs` 共用 `common.mjs::expandVars`）；查询失败或响应缺少匹配 sha 直接失败；平台模板引用 `{version_sha}` 时，任何候选缺校验和都会让规划直接失败（预构建规划比应用侧 `discover.rs` 更严格：应用侧发现期查询失败只告警并按平台变量缺失排除该平台，规划阶段直接失败以避免产出缺校验和产物）。
 
 | 策略 | 覆盖服务 |
 | --- | --- |
