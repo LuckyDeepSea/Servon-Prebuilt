@@ -332,6 +332,36 @@ const collectObjects = (value, out = []) => {
 };
 
 /**
+ * 解析 JSON 里的单个版本条目（如 php.net 单版本响应的根对象，或主索引里的每个版本值）：
+ * - `json_skip_flag` 为 true 的归档条目跳过（如 php.net `museum`）；
+ * - `json_items` 遍历条目内的记录数组（如 `source`），逐记录读取 `json_field` / `json_sha256`。
+ */
+const extractJsonItem = (spec, item, pattern) => {
+  if (!spec.json_field) return [];
+  if (spec.json_skip_flag && jsonPath(item, spec.json_skip_flag) === true) return [];
+  let records = [item];
+  if (spec.json_items) {
+    const nested = jsonPath(item, spec.json_items);
+    records = Array.isArray(nested)
+      ? nested
+      : nested && typeof nested === 'object'
+        ? Object.values(nested)
+        : [];
+  }
+  const out = [];
+  for (const record of records) {
+    const raw = jsonPath(record, spec.json_field);
+    if (typeof raw !== 'string') continue;
+    const sha = spec.json_sha256 ? jsonPath(record, spec.json_sha256) : undefined;
+    for (const entry of extractEntries(spec, raw, pattern)) {
+      if (sha && !entry.sha256) entry.sha256 = sha;
+      out.push(entry);
+    }
+  }
+  return out;
+};
+
+/**
  * JSON 接口发现：优先按清单的 `json_field` / `json_sha256`（与 Servon 端一致），
  * `json_items` 遍历条目内记录数组（如 php.net source），`json_skip_flag` 跳过指定布尔字段
  * 为 true 的归档条目（如 php.net museum）；
@@ -348,31 +378,7 @@ const extractJsonEntries = (spec, data) => {
       : target && typeof target === 'object'
         ? Object.values(target)
         : [];
-    for (const item of items) {
-      // 清单可声明 `json_skip_flag`（PHP 为 `museum`）：该布尔字段为 true 的归档条目跳过，
-      // 未声明的 JSON 源不做额外过滤
-      if (spec.json_skip_flag && jsonPath(item, spec.json_skip_flag) === true) continue;
-      // `json_items`（PHP 为 `source`）：版本条目下有多条文件记录时逐条取 filename/sha256，
-      // 由 pattern 选中实际文件（如 .tar.gz），保证下载文件与校验和配对
-      let records = [item];
-      if (spec.json_items) {
-        const nested = jsonPath(item, spec.json_items);
-        records = Array.isArray(nested)
-          ? nested
-          : nested && typeof nested === 'object'
-            ? Object.values(nested)
-            : [];
-      }
-      for (const record of records) {
-        const raw = jsonPath(record, spec.json_field);
-        if (typeof raw !== 'string') continue;
-        const sha = spec.json_sha256 ? jsonPath(record, spec.json_sha256) : undefined;
-        for (const entry of extractEntries(spec, raw, pattern)) {
-          if (sha && !entry.sha256) entry.sha256 = sha;
-          mergeEntries(found, [entry]);
-        }
-      }
-    }
+    for (const item of items) mergeEntries(found, extractJsonItem(spec, item, pattern));
     return [...found.values()];
   }
 
@@ -387,6 +393,12 @@ const extractJsonEntries = (spec, data) => {
   return [...found.values()];
 };
 
+/** 校验和响应兼容单版本根对象与版本号索引：先按单条目解析，空结果再走主索引遍历。 */
+const extractJsonLookup = (spec, data) => {
+  const direct = extractJsonItem(spec, data, toJsRegex(spec.pattern, 'g'));
+  return direct.length > 0 ? direct : extractJsonEntries(spec, data);
+};
+
 const discoverJson = async (spec) =>
   extractJsonEntries(spec, JSON.parse(await fetchText(spec.url)));
 
@@ -399,7 +411,7 @@ const fillChecksums = async (spec, entries) => {
     const url = expandVars(template, { ...(entry.vars ?? {}), version: entry.version });
     try {
       const data = JSON.parse(await fetchText(url));
-      const found = extractJsonEntries(spec, data).find(
+      const found = extractJsonLookup(spec, data).find(
         (item) => item.version === entry.version && item.sha256,
       );
       if (!found) throw new Error('校验和响应中没有该版本的匹配文件');
