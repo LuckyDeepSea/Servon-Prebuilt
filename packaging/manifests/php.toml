@@ -62,22 +62,22 @@ strip_components = 0
 bin = { fpm = "php-cgi.exe", cli = "php.exe" }
 skip_build = true
 [[versions]]
-version = "8.6.0"
+version = "8.6.1"
 vars = { vs = "18" }
 status = "latest"
-sha256 = "62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1"
+sha256 = "32684d9c10e9a412d7eec42697010f08eeef7fa225f28fef20fda95740c24018"
 
 [[versions]]
-version = "8.5.13"
+version = "8.5.14"
 vars = { vs = "17" }
 status = "stable"
-sha256 = "3aeb20a7e667e197929747f76047409196f91f0172357439319cba344df8b3e1"
+sha256 = "d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1"
 
 [[versions]]
-version = "8.4.28"
+version = "8.4.29"
 vars = { vs = "17" }
 status = "stable"
-sha256 = "deffc88c60fcfb99f683a9f6689e9c91cf41b7cba50bd5f01a232a98c27f2cd4"
+sha256 = "af98d3953944696a41a2264fbea8551170ebbcc933527dc846d93ff17849097a"
 
 [build]
 # libxml2 2.14+（Ubuntu 26.04 起）不再提供 libxml2-config；PHP 8 的 configure 用 pkg-config
@@ -808,12 +808,10 @@ max = 100000
 min_version = "5.3.9"
 description = "单个请求最多接受的输入变量数，大型表单 / 复杂参数建议调大"
 
-# PHP 官方 releases JSON：分支 -> source[].filename / sha256
+# PHP 官方 releases JSON：分支 -> source[].filename / sha256；
+# Windows 官方发行目录按版本补充预编译包的 VS 版本变量 vs（用于 windows-x86_64 平台模板）。
 [latest]
 eol_api = "php"
-github_pattern = '(?m)^php-(?P<version>\d+\.\d+\.\d+)$'
-github_repo = "php/php-src"
-github_mode = "merge"
 kind = "json"
 url = "https://www.php.net/releases/index.php?json"
 json_items = "source"
@@ -824,6 +822,12 @@ pattern = 'php-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'
 json_sha256 = "sha256"
 # GitHub 合并进来的旧补丁版本没有校验和：按版本查询 php.net releases JSON 补齐
 checksum_url = "https://www.php.net/releases/index.php?json&version={version}"
+github_pattern = '(?m)^php-(?P<version>\d+\.\d+\.\d+)$'
+github_repo = "php/php-src"
+github_mode = "merge"
+# Windows 官方发行目录：只有仍提供预编译包的分支最新补丁才会补到 vs，其余 Windows 平台自动排除
+vars_url = "https://downloads.php.net/~windows/releases/"
+vars_pattern = 'php-(?P<version>\d+\.\d+\.\d+)-Win32-vs(?P<vs>\d+)-x64\.zip'
 
 # ---------------------------------------------------------------- 扩展
 # kind = "bundled"：随本次构建一起编译进 PHP（configure 已启用），始终可用

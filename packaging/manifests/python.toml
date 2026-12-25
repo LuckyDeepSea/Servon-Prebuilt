@@ -53,6 +53,12 @@ checksum_url = "{source}/{build}/SHA256SUMS"
 strip_components = 1
 bin = { python = "python.exe", pip = "pip.exe" }
 
+[platforms."windows-aarch64"]
+url = "{source}/{build}/cpython-{version}+{build}-aarch64-pc-windows-msvc-install_only.tar.gz"
+checksum_url = "{source}/{build}/SHA256SUMS"
+strip_components = 1
+bin = { python = "python.exe", pip = "pip.exe" }
+
 [[versions]]
 version = "3.15.3"
 status = "latest"
@@ -109,4 +115,9 @@ entry = "uv-aarch64-unknown-linux-gnu/uv"
 [tools.platforms."windows-x86_64"]
 url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-pc-windows-msvc.zip"
 sha256_url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-x86_64-pc-windows-msvc.zip.sha256"
-entry = "uv-x86_64-pc-windows-msvc/uv.exe"
+entry = "uv.exe"
+
+[tools.platforms."windows-aarch64"]
+url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-aarch64-pc-windows-msvc.zip"
+sha256_url = "https://github.com/astral-sh/uv/releases/download/{version}/uv-aarch64-pc-windows-msvc.zip.sha256"
+entry = "uv.exe"

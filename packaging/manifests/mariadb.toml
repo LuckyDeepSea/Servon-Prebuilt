@@ -30,10 +30,7 @@ region = "global"
 url = "{source}/mariadb-{version}/bintar-linux-systemd-x86_64/mariadb-{version}-linux-systemd-x86_64.tar.gz"
 strip_components = 1
 
-[platforms."linux-aarch64"]
-url = "{source}/mariadb-{version}/bintar-linux-systemd-aarch64/mariadb-{version}-linux-systemd-aarch64.tar.gz"
-strip_components = 1
-
+# 官方归档仅提供 bintar-linux-systemd-x86_64（无 aarch64 bintar）；Linux arm64 需发行版仓库或源码构建
 [platforms."windows-x86_64"]
 url = "{source}/mariadb-{version}/winx64-packages/mariadb-{version}-winx64.zip"
 strip_components = 1
@@ -209,3 +206,5 @@ kind = "listing"
 url = "https://archive.mariadb.org/"
 pattern = 'mariadb-(?P<version>\d+\.\d+\.\d+)/'
 verify_url = "{source}/mariadb-{version}/bintar-linux-systemd-x86_64/mariadb-{version}-linux-systemd-x86_64.tar.gz"
+# Windows 的 winx64 包可能晚于 Linux x64 发布，逐平台探活后写入 exclude
+verify_platforms = true

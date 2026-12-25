@@ -58,7 +58,7 @@ version = "8.12.2"
 status = "latest"
 
 [[versions]]
-version = "8.10.5"
+version = "8.10.3"
 status = "stable"
 
 [build]
@@ -234,3 +234,5 @@ github_repo = "redis/redis"
 kind = "listing"
 url = "https://download.redis.io/releases/"
 pattern = 'redis-(?P<version>\d+\.\d+\.\d+)\.tar\.gz'
+# 官方清单给出源码版本，但 Windows 包来自社区仓库 redis-windows，需逐平台探活避免标出无包版本
+verify_platforms = true

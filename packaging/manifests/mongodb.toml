@@ -53,6 +53,13 @@ version = "7.0.14"
 status = "stable"
 release_date = "2024-11-19"
 
+[latest]
+eol_api = "mongodb"
+kind = "github"
+repo = "mongodb/mongo"
+pattern = '(?m)^r(?P<version>\d+\.\d+\.\d+)$'
+verify_platforms = true
+
 [start]
 program = "{bin:server}"
 args = ["--config", "{config}"]

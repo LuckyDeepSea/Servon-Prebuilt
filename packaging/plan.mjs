@@ -17,6 +17,7 @@ import {
   compareVersions,
   compareVersionsDesc,
   expandVars,
+  hasUnresolvedPlaceholders,
   isSafeHttpUrl,
   parseArgs,
   resolveManifestDir,
@@ -109,7 +110,7 @@ const fetchText = async (url) => {
   return response.text();
 };
 
-/** 与主仓库 discover 一致的轻量产物探活：2xx/3xx 存在，4xx 视为不存在，5xx/网络异常返回未知。 */
+/** 与主仓库 discover 一致的轻量产物探活：2xx/3xx 存在，4xx（408/429 除外）视为不存在，5xx/网络异常返回未知。 */
 const probeUrl = async (url) => {
   try {
     const response = await fetch(url, {
@@ -124,6 +125,7 @@ const probeUrl = async (url) => {
       // 忽略关闭响应体失败
     }
     if (response.status >= 200 && response.status < 400) return true;
+    if (response.status === 408 || response.status === 429) return null;
     if (response.status >= 400 && response.status < 500) return false;
     return null;
   } catch {
@@ -408,6 +410,34 @@ const fillChecksums = async (spec, entries) => {
   }
 };
 
+/**
+ * 按 `latest.vars_url` + `vars_pattern` 给条目补充版本变量（如 PHP Windows `vs`），
+ * 不覆盖条目已有 vars；与 Servon 端 `manifest/discover.rs::enrich_vars` 语义一致。
+ */
+const enrichVars = async (spec, entries) => {
+  if (!spec.vars_url || !spec.vars_pattern) return;
+  try {
+    const text = await fetchText(spec.vars_url);
+    // 与 Rust extract_var_map 一致：只取正则命名分组，不套用 vars_template / strip_prefix
+    const found = extractEntries({}, text, toJsRegex(spec.vars_pattern, 'g'));
+    const byVersion = new Map();
+    for (const item of found) {
+      const vars = byVersion.get(item.version) ?? {};
+      for (const [key, value] of Object.entries(item.vars ?? {})) {
+        if (!(key in vars)) vars[key] = value;
+      }
+      byVersion.set(item.version, vars);
+    }
+    for (const entry of entries) {
+      const extra = byVersion.get(entry.version);
+      if (!extra) continue;
+      entry.vars = { ...extra, ...(entry.vars ?? {}) };
+    }
+  } catch (error) {
+    console.error(`  ⚠ 附加变量来源失败（${spec.vars_url}）：${error.message}`);
+  }
+};
+
 const discoverVersions = async (spec) => {
   const merged = new Map();
   let primaryOk = false;
@@ -569,6 +599,7 @@ for (const manifest of manifests.values()) {
     applyVarsTemplate(manifest.latest, entry);
     merged.set(entry.version, entry);
   }
+  await enrichVars(manifest.latest, [...merged.values()]);
   const entries = [...merged.values()].sort((a, b) =>
     compareVersionsDesc(a.version, b.version),
   );
@@ -578,7 +609,7 @@ for (const manifest of manifests.values()) {
     const builtin = (manifest.versions ?? []).find((item) => item.version === entry.version);
     if (!builtin) continue;
     entry.vars = { ...(entry.vars ?? {}), ...(builtin.vars ?? {}) };
-    if (!entry.sha256 && builtin.sha256) entry.sha256 = builtin.sha256;
+    if (builtin.sha256) entry.sha256 = builtin.sha256;
     entry.exclude = [...new Set([...(entry.exclude ?? []), ...(builtin.exclude ?? [])])];
   }
   const minLine = deriveFloorLine(minVersionOverrides.get(id) ?? defaultFloor, entries);
@@ -599,7 +630,7 @@ for (const manifest of manifests.values()) {
         version: entry.version,
         source: base,
       });
-      if (!url || !isSafeHttpUrl(url) || /\{[a-z_]+\}/.test(url)) {
+      if (!url || !isSafeHttpUrl(url) || hasUnresolvedPlaceholders(url)) {
         kept.push(entry);
         continue;
       }
@@ -618,12 +649,14 @@ for (const manifest of manifests.values()) {
     const base = (preferredSources[0] ?? manifest.sources[0])?.base ?? '';
     for (const entry of candidates) {
       const vars = { ...(entry.vars ?? {}), version: entry.version, source: base };
+      const probed = new Map();
       for (const [key, template] of Object.entries(manifest.platforms ?? {})) {
         if (!SUPPORTED_PLATFORMS.has(key)) continue;
         if ((entry.exclude ?? []).includes(key)) continue;
         const url = expandVars(template.url ?? '', vars);
-        if (!url || !isSafeHttpUrl(url) || /\{[a-z_]+\}/.test(url)) continue;
-        const exists = await probeUrl(url);
+        if (!url || !isSafeHttpUrl(url) || hasUnresolvedPlaceholders(url)) continue;
+        if (!probed.has(url)) probed.set(url, await probeUrl(url));
+        const exists = probed.get(url);
         if (exists === false) {
           entry.exclude = [...new Set([...(entry.exclude ?? []), key])];
           console.error(`  ⚠ ${id} ${entry.version} 平台产物不可用，排除 ${key}`);

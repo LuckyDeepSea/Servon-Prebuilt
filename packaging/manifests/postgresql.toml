@@ -28,8 +28,9 @@ name = "EnterpriseDB 官方二进制"
 base = "https://get.enterprisedb.com/postgresql"
 region = "global"
 
+# EDB 的 osx-binaries.zip 为通用二进制包（同时包含 amd64 / arm64），没有单独的 arm64 包地址
 [platforms."macos-aarch64"]
-url = "{source}/postgresql-{version}-1-osx-arm64-binaries.zip"
+url = "{source}/postgresql-{version}-1-osx-binaries.zip"
 skip_build = true
 strip_components = 1
 
@@ -249,7 +250,7 @@ name = "连接串（可粘贴到 DataGrip / TablePlus / Navicat）"
 kind = "url"
 target = "postgresql://{user}:{password}@{host}:{port}/postgres"
 
-# 源码 FTP 列表给出最新版本；用 EDB 二进制包探活，避免加入尚未发布二进制的版本
+# 源码 FTP 列表给出最新版本；逐平台探活（EDB 二进制与 Linux 源码包）避免加入尚未发布产物的版本
 [latest]
 eol_api = "postgresql"
 github_pattern = '(?m)^REL_(?P<major>\d+)_(?P<minor>\d+)$'
@@ -258,6 +259,7 @@ kind = "listing"
 url = "https://www.postgresql.org/ftp/source/"
 pattern = 'v(?P<version>\d+\.\d+)/'
 verify_url = "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.gz"
+verify_platforms = true
 
 # Linux 源码构建（macOS / Windows 使用预编译包，模板中已标记 skip_build）
 [build]

@@ -36,18 +36,30 @@ url = "{source}/{year}/sqlite-tools-win-x64-{version}.zip"
 strip_components = 0
 bin = { client = "sqlite3.exe" }
 
+[platforms."windows-aarch64"]
+url = "{source}/{year}/sqlite-tools-win-arm64-{version}.zip"
+strip_components = 0
+bin = { client = "sqlite3.exe" }
+
 [[versions]]
-version = "3460100"
+version = "3550000"
 status = "latest"
-release_date = "2024-08-13"
-vars = { year = "2024" }
-notes = "版本号沿用 SQLite 官方构建号（对应 3.46.1）"
+vars = { year = "2026" }
+notes = "版本号沿用 SQLite 官方构建号（对应 3.55.0）"
 
 [[versions]]
 version = "3450100"
 status = "stable"
 release_date = "2024-01-15"
 vars = { year = "2024" }
+exclude = ["windows-aarch64"]
+
+# 官方下载页的 PRODUCT 清单同时给出年份路径与当前构建号，逐平台探活后写入 exclude
+[latest]
+kind = "listing"
+url = "https://www.sqlite.org/download.html"
+pattern = '(?m)^PRODUCT,[^,]+,(?P<year>\d{4})/sqlite-tools-linux-x64-(?P<version>\d+)\.zip,'
+verify_platforms = true
 
 [db]
 engine = "sqlite"

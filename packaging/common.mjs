@@ -381,6 +381,18 @@ export const expandVars = (input, vars = {}) => {
   return out;
 };
 
+/** 清单模板占位符命名规则：字母 / 下划线开头，可含数字；供 build / plan 共用 */
+const PLACEHOLDER_NAMES_RE = /\{([a-z_][a-z0-9_]*)\}/g;
+const UNRESOLVED_PLACEHOLDER_RE = /\{[a-z_][a-z0-9_]*\}/;
+
+/** 模板中是否仍有可识别的 `{name}` 占位符未展开 */
+export const hasUnresolvedPlaceholders = (template) =>
+  UNRESOLVED_PLACEHOLDER_RE.test(String(template ?? ''));
+
+/** 提取模板中引用的所有占位符名（去重前） */
+export const placeholderNames = (template) =>
+  [...String(template ?? '').matchAll(PLACEHOLDER_NAMES_RE)].map((match) => match[1]);
+
 /**
  * 条件表达式：`var`（变量存在且非空）、`!var`（变量不存在或为空）、
  * `ver>=1.25.0`（版本比较），支持 `&&` 组合。

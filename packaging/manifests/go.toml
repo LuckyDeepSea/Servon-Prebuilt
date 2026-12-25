@@ -65,6 +65,12 @@ checksum_url = "{source}/go{version}.windows-amd64.zip.sha256"
 strip_components = 1
 bin = { go = "bin/go.exe", gofmt = "bin/gofmt.exe" }
 
+[platforms."windows-aarch64"]
+url = "{source}/go{version}.windows-arm64.zip"
+checksum_url = "{source}/go{version}.windows-arm64.zip.sha256"
+strip_components = 1
+bin = { go = "bin/go.exe", gofmt = "bin/gofmt.exe" }
+
 [[versions]]
 version = "1.27.5"
 status = "latest"

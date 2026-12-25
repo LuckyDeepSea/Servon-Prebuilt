@@ -45,6 +45,11 @@ url = "{source}/v{version}/caddy_{version}_windows_amd64.zip"
 strip_components = 0
 bin = { server = "caddy.exe" }
 
+[platforms."windows-aarch64"]
+url = "{source}/v{version}/caddy_{version}_windows_arm64.zip"
+strip_components = 0
+bin = { server = "caddy.exe" }
+
 [[versions]]
 version = "2.11.9"
 status = "latest"

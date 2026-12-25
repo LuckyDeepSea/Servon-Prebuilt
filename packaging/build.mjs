@@ -43,10 +43,12 @@ import {
   compareVersions,
   conditionalValue,
   expandVars,
+  hasUnresolvedPlaceholders,
   isCoreSystemLib,
   isMacosSystemLib,
   parseArgs,
   parseMachO,
+  placeholderNames,
   resolveBrewFormula,
   resolveManifestDir,
   rewritePhpConfigScript,
@@ -483,11 +485,9 @@ if (platform.skip_build) {
 
 // 模板变量没给全就直接失败——必须在展开前检查（未提供变量会原样保留、不会自动变空串）；
 // 同时避免拼出 `pub/ruby//ruby-x.tar.gz` 这种 404 地址或把拼写错误带进下载 URL
-const placeholders = (template) =>
-  [...String(template ?? '').matchAll(/\{([a-z_]+)\}/g)].map((match) => match[1]);
 const available = new Set([...Object.keys(vars), 'source']);
 const missing = (templates) =>
-  [...new Set(templates.flatMap(placeholders).filter((name) => !available.has(name)))];
+  [...new Set(templates.flatMap(placeholderNames).filter((name) => !available.has(name)))];
 
 // 下载地址的变量必须齐全，否则拼出来的 URL 是错的
 const missingUrlVars = missing([platform.url]);
@@ -545,7 +545,7 @@ if (!dryRun) {
   console.log('  下载源码…');
   // 校验和放在换源循环里：镜像返回 200 但内容不对（错误页 / 不同文件）时同样换下一个源
   const expected = platform.sha256 ? expand(platform.sha256, vars) : versionSha;
-  const hasExpected = Boolean(expected) && !/\{[a-z_]+\}/.test(expected);
+  const hasExpected = Boolean(expected) && !hasUnresolvedPlaceholders(expected);
 
   let sourceUrl = null;
   let verified = false;
@@ -1198,6 +1198,7 @@ if (!dryRun) {
    * 绝对路径直接用；`@rpath/…` / `@loader_path/…` 按该二进制的 LC_RPATH 逐个尝试
    * （`@loader_path` 相对二进制所在目录展开）。解析不到就是真缺，必须失败而不是静默跳过。
    */
+  const execDir = join(prefix, 'bin');
   const resolveDep = (bin, dep) => {
     if (dep.startsWith('/')) return existsSync(dep) ? dep : null;
     const name = basename(dep);
@@ -1205,16 +1206,15 @@ if (!dryRun) {
     const dirs = [dirname(bin)];
     const origin = origins.get(bin);
     if (origin && dirname(origin) !== dirs[0]) dirs.push(dirname(origin));
-    // `@loader_path/...` / `@executable_path/...` 的 rel 是**完整相对文件路径**，
-    // 直接检查 join(dir, rel)；不能再与 basename 拼接第二次
-    const direct = [];
-    for (const prefix of ['@loader_path/', '@executable_path/']) {
-      if (dep.startsWith(prefix)) {
-        const rel = dep.slice(prefix.length);
-        for (const dir of dirs) direct.push(join(dir, rel));
+    // `@loader_path/...` 相对当前被检文件；`@executable_path/...` 与 verify.mjs 一致按包内 bin/ 解析
+    if (dep.startsWith('@loader_path/')) {
+      const rel = dep.slice('@loader_path/'.length);
+      for (const dir of dirs) {
+        const candidate = join(dir, rel);
+        if (existsSync(candidate)) return candidate;
       }
-    }
-    for (const candidate of direct) {
+    } else if (dep.startsWith('@executable_path/')) {
+      const candidate = join(execDir, dep.slice('@executable_path/'.length));
       if (existsSync(candidate)) return candidate;
     }
     const bases = [];
@@ -1224,7 +1224,7 @@ if (!dryRun) {
         for (const dir of dirs) bases.push(join(dir, suffix));
       } else if (rp.startsWith('@executable_path')) {
         const suffix = rp === '@executable_path' ? '' : rp.slice('@executable_path/'.length);
-        for (const dir of dirs) bases.push(join(dir, suffix));
+        bases.push(join(execDir, suffix));
       } else {
         bases.push(rp);
       }

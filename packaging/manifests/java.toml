@@ -57,9 +57,18 @@ strip_components = 1
 unpinned = true
 bin = { java = "bin/java.exe", javac = "bin/javac.exe", jar = "bin/jar.exe" }
 
+# Adoptium 目前仅 JDK 21 提供 Windows ARM64 构建，其余特性版本在 versions 中 exclude
+[platforms."windows-aarch64"]
+url = "{source}/{version}/ga/windows/aarch64/jdk/hotspot/normal/eclipse"
+archive = "zip"
+strip_components = 1
+unpinned = true
+bin = { java = "bin/java.exe", javac = "bin/javac.exe", jar = "bin/jar.exe" }
+
 [[versions]]
 version = "25"
 status = "latest"
+exclude = ["windows-aarch64"]
 
 [[versions]]
 version = "21"
@@ -68,15 +77,18 @@ status = "stable"
 [[versions]]
 version = "17"
 status = "stable"
+exclude = ["windows-aarch64"]
 
 [[versions]]
 version = "11"
 status = "stable"
+exclude = ["windows-aarch64"]
 
 [latest]
 kind = "json"
 url = "https://api.adoptium.net/v3/info/available_releases"
 json_key = "available_lts_releases"
 limit = 2
+verify_platforms = true
 
 eol_api = "eclipse-temurin"
