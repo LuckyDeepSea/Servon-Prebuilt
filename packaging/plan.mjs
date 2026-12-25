@@ -320,17 +320,6 @@ const jsonPath = (value, path) =>
     .split('.')
     .reduce((acc, key) => (acc == null ? acc : acc[/^\d+$/.test(key) ? Number(key) : key]), value);
 
-/** 收集 JSON 树里的所有对象（php.net 的版本条目在根对象的各个值里）。 */
-const collectObjects = (value, out = []) => {
-  if (Array.isArray(value)) {
-    value.forEach((item) => collectObjects(item, out));
-  } else if (value && typeof value === 'object') {
-    out.push(value);
-    Object.values(value).forEach((item) => collectObjects(item, out));
-  }
-  return out;
-};
-
 /**
  * 解析 JSON 里的单个版本条目（如 php.net 单版本响应的根对象，或主索引里的每个版本值）：
  * - `json_skip_flag` 为 true 的归档条目跳过（如 php.net `museum`）；
@@ -393,12 +382,6 @@ const extractJsonEntries = (spec, data) => {
   return [...found.values()];
 };
 
-/** 校验和响应兼容单版本根对象与版本号索引：先按单条目解析，空结果再走主索引遍历。 */
-const extractJsonLookup = (spec, data) => {
-  const direct = extractJsonItem(spec, data, toJsRegex(spec.pattern, 'g'));
-  return direct.length > 0 ? direct : extractJsonEntries(spec, data);
-};
-
 const discoverJson = async (spec) =>
   extractJsonEntries(spec, JSON.parse(await fetchText(spec.url)));
 
@@ -406,14 +389,17 @@ const discoverJson = async (spec) =>
 const fillChecksums = async (spec, entries) => {
   const template = spec.checksum_url;
   if (!template || spec.kind !== 'json') return;
+  const pattern = toJsRegex(spec.pattern, 'g');
   for (const entry of entries) {
     if (entry.sha256) continue;
     const url = expandVars(template, { ...(entry.vars ?? {}), version: entry.version });
     try {
       const data = JSON.parse(await fetchText(url));
-      const found = extractJsonLookup(spec, data).find(
-        (item) => item.version === entry.version && item.sha256,
-      );
+      // 与 Rust enrich_checksums 一致：先按单版本根对象解析，再回落主索引遍历
+      const found = [
+        ...extractJsonItem(spec, data, pattern),
+        ...extractJsonEntries(spec, data),
+      ].find((item) => item.version === entry.version && item.sha256);
       if (!found) throw new Error('校验和响应中没有该版本的匹配文件');
       entry.sha256 = found.sha256;
     } catch (error) {
