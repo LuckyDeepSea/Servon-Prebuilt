@@ -73,6 +73,10 @@ const SUPPORTED_PLATFORMS = new Set([
   'linux-aarch64',
 ]);
 
+if (manifests.size === 0) {
+  console.error(`清单目录没有任何 .toml 清单：${MANIFEST_DIR}`);
+  process.exit(1);
+}
 if (args.services === true) {
   console.error('  --services 需要一个逗号分隔的服务列表');
   process.exit(1);
@@ -81,6 +85,10 @@ const only = typeof args.services === 'string'
   ? args.services.split(',').map((s) => s.trim()).filter(Boolean)
   : null;
 if (only) {
+  if (only.length === 0) {
+    console.error('  --services 不能为空（也不允许只包含空白 / 逗号）');
+    process.exit(1);
+  }
   const unknown = only.filter((id) => !manifests.has(id));
   if (unknown.length > 0) {
     console.error(`  --services 包含未知服务：${unknown.join('、')}（可用：${[...manifests.keys()].sort().join(', ')}）`);
@@ -723,6 +731,11 @@ for (const manifest of manifests.values()) {
   addTrack(eolEntries, 'eol');
 }
 
+// 没有任何可规划的源码构建服务时不能静默成功（配置错误 / 清单缺失 / --services 选错服务）
+if (plannedServices === 0) {
+  console.error('没有可规划的源码构建服务（请检查 --services、清单 build.steps 与 [latest] 配置；空规划不是成功）');
+  process.exit(1);
+}
 // 所有待规划服务都发现失败时不能当「没有新版本」成功结束，否则上游/限流故障会被静默吞掉
 if (plannedServices > 0 && discoveredServices === 0) {
   console.error('所有服务均未发现任何版本（上游不可用 / 限流 / 解析失败？）');

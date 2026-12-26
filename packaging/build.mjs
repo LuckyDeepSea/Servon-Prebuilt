@@ -123,7 +123,6 @@ if (MACOS_DEPLOYMENT_TARGET) {
 const PLATFORM = {
   darwin: { os: 'macos', archive: 'tar.gz' },
   linux: { os: 'linux', archive: 'tar.gz' },
-  win32: { os: 'windows', archive: 'tar.gz' },
 }[osFamily] ?? { os, archive: 'tar.gz' };
 const ARCH = arch === 'arm64' ? 'aarch64' : arch === 'x64' ? 'x86_64' : arch;
 const platformKey = `${PLATFORM.os}-${ARCH}`;

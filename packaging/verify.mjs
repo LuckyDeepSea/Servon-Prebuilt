@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import {
-  compareVersions,
+  compareVersionRequirement,
   isCoreSystemLib,
   isMacosSystemLib,
   parseMachO,
@@ -176,22 +176,6 @@ if (fresh.length === 0) {
 
 // ---------- 3) 逐个下载校验（并发） ----------
 const work = mkdtempSync(join(tmpdir(), 'verify-'));
-function compareVersionRequirement(left, right) {
-  // 与主仓库 core/libs.rs::version_less 一致：缺失段补 0 比较（11.0 与 11.0.0 相等）
-  const parse = (value) =>
-    String(value)
-      .split('.')
-      .map((part) => Number.parseInt(part, 10) || 0);
-  const a = parse(left);
-  const b = parse(right);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const l = a[index] ?? 0;
-    const r = b[index] ?? 0;
-    if (l !== r) return l - r;
-  }
-  return 0;
-}
-
 let checked = 0;
 
 /**

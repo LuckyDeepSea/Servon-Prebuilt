@@ -1,5 +1,5 @@
 /** plan.mjs / build.mjs 共用：参数解析、清单目录解析、正则与版本比较。 */
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,17 +66,26 @@ export const parseArgs = (argv = process.argv.slice(2)) => {
  *   1. 参数 --manifests / 环境变量 SERVON_MANIFESTS
  *   2. packaging/manifests（清单快照）
  */
+const manifestDirProblem = (dir) => {
+  if (!existsSync(dir)) return '不存在';
+  if (!statSync(dir).isDirectory()) return '不是目录';
+  if (!readdirSync(dir).some((name) => name.endsWith('.toml'))) return '不包含任何 .toml 清单';
+  return null;
+};
+
 export const resolveManifestDir = (args) => {
-  // 显式指定的目录不存在必须报错，不能静默回落到默认快照（会构建错版本 / 漏服务）
+  // 显式指定的目录必须存在、是目录且含清单：否则不能静默回落到默认快照或产出空规划
   const explicit = typeof args.manifests === 'string' ? args.manifests : process.env.SERVON_MANIFESTS;
   if (explicit) {
-    if (existsSync(explicit)) return explicit;
-    console.error(`指定的清单目录不存在：${explicit}`);
+    const problem = manifestDirProblem(explicit);
+    if (!problem) return explicit;
+    console.error(`指定的清单目录不可用（${problem}）：${explicit}`);
     process.exit(1);
   }
   const fallback = join(ROOT, 'packaging/manifests');
-  if (existsSync(fallback)) return fallback;
-  console.error('找不到清单目录（可用 --manifests 或 SERVON_MANIFESTS 指定）');
+  const problem = manifestDirProblem(fallback);
+  if (!problem) return fallback;
+  console.error(`清单目录不可用（${problem}）：${fallback}（可用 --manifests 或 SERVON_MANIFESTS 指定）`);
   process.exit(1);
 };
 
@@ -351,6 +360,22 @@ export const compareVersions = (a, b) => {
 /** 版本降序比较（供 `sort` 用，最新的在前）。 */
 export const compareVersionsDesc = (a, b) => compareVersions(b, a);
 
+/** 版本需求比较：缺失段补 0（11.0 与 11.0.0 相等），与主仓库 core/libs.rs::version_less 一致。 */
+export const compareVersionRequirement = (left, right) => {
+  const parse = (value) =>
+    String(value)
+      .split('.')
+      .map((part) => Number.parseInt(part, 10) || 0);
+  const a = parse(left);
+  const b = parse(right);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const l = a[index] ?? 0;
+    const r = b[index] ?? 0;
+    if (l !== r) return l - r;
+  }
+  return 0;
+};
+
 /**
  * 占位符名可含 `-`（如 `{libpq-fe_prefix}`）；与 Servon 端 `manifest::expand_with` 一致：
  * 只替换 vars 中存在的 key，未知 `{...}` 与步骤脚本里的 shell `${...}` / C 代码花括号原样保留，
@@ -381,9 +406,9 @@ export const expandVars = (input, vars = {}) => {
   return out;
 };
 
-/** 清单模板占位符命名规则：字母 / 下划线开头，可含数字；供 build / plan 共用 */
-const PLACEHOLDER_NAMES_RE = /\{([a-z_][a-z0-9_]*)\}/g;
-const UNRESOLVED_PLACEHOLDER_RE = /\{[a-z_][a-z0-9_]*\}/;
+/** 清单模板占位符命名规则：字母 / 下划线开头，可含数字、连字符与大写（与 Rust missing_template_vars 一致） */
+const PLACEHOLDER_NAMES_RE = /\{([A-Za-z_][A-Za-z0-9_-]*)\}/g;
+const UNRESOLVED_PLACEHOLDER_RE = /\{[A-Za-z_][A-Za-z0-9_-]*\}/;
 
 /** 模板中是否仍有可识别的 `{name}` 占位符未展开 */
 export const hasUnresolvedPlaceholders = (template) =>

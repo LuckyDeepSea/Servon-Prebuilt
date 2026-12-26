@@ -86,6 +86,8 @@ GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认
 | `json`（JSON 接口 + 正则） | go / java / php（php.net releases） |
 | `github`（Releases，兜底 tags） | caddy / etcd / meilisearch / memcached / mysql / python |
 
+> 清单目录为空、`--services` 为空 / 只含空白逗号项、或选中范围内没有任何可构建源码服务时，`plan.mjs` 直接以退出码 1 失败（不再静默输出 `empty=true` 让 workflow 绿色跳过）。
+
 `plan.mjs` 默认按各服务内置的**单一最低发行线**（可用 `--min-versions` 按 `service=版本` 仅覆盖指定服务，版本按该服务实际 `releaseLine` 归一）过滤，再自动按清单 `[latest].eol_api`（endoflife.date）拆成维护中 / EOL 两条分支
 （全局最新始终视为维护中；`include_eol=false` / `--exclude-eol` 可只保留维护中版本；维护中版本到期转 EOL 时无需调整下限表）：
 - **维护中版本**：使用当前 runner 与矩阵；
