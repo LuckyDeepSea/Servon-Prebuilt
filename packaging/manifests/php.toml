@@ -61,6 +61,10 @@ url = "https://downloads.php.net/~windows/releases/php-{version}-Win32-vs{vs}-x6
 strip_components = 0
 bin = { fpm = "php-cgi.exe", cli = "php.exe" }
 skip_build = true
+
+[platforms."windows-x86_64".env]
+PATH = "{install};$PATH"
+
 [[versions]]
 version = "8.6.1"
 vars = { vs = "18" }
@@ -659,6 +663,7 @@ options = [
   { value = "socket", label = "Unix Socket（推荐）" },
   { value = "port", label = "TCP 端口" },
 ]
+platforms = ["macos", "linux"]
 
 [[config.fields]]
 key = "pm"
@@ -671,6 +676,7 @@ options = [
   { value = "static", label = "static" },
   { value = "ondemand", label = "ondemand" },
 ]
+platforms = ["macos", "linux"]
 
 [[config.fields]]
 key = "pm_max_children"
@@ -680,6 +686,7 @@ default = 8
 min = 1
 max = 1024
 restart = "reload"
+platforms = ["macos", "linux"]
 
 [[config.fields]]
 key = "pm_start_servers"
@@ -689,6 +696,7 @@ default = 2
 min = 1
 max = 256
 restart = "reload"
+platforms = ["macos", "linux"]
 
 [[config.fields]]
 key = "pm_min_spare_servers"
@@ -698,6 +706,7 @@ default = 1
 min = 1
 max = 256
 restart = "reload"
+platforms = ["macos", "linux"]
 
 [[config.fields]]
 key = "pm_max_spare_servers"
@@ -707,6 +716,7 @@ default = 3
 min = 1
 max = 512
 restart = "reload"
+platforms = ["macos", "linux"]
 
 [[config.fields]]
 key = "pm_max_requests"
@@ -716,6 +726,7 @@ default = 500
 min = 0
 max = 100000
 restart = "reload"
+platforms = ["macos", "linux"]
 
 [[config.fields]]
 key = "memory_limit"
@@ -790,6 +801,7 @@ options = [
   { value = "warning", label = "warning" },
   { value = "error", label = "error" },
 ]
+platforms = ["macos", "linux"]
 
 [[config.fields]]
 key = "expose_php"
@@ -830,9 +842,10 @@ vars_url = "https://downloads.php.net/~windows/releases/"
 vars_pattern = 'php-(?P<version>\d+\.\d+\.\d+)-Win32-vs(?P<vs>\d+)-x64\.zip'
 
 # ---------------------------------------------------------------- 扩展
-# kind = "bundled"：随本次构建一起编译进 PHP（configure 已启用），始终可用
-# kind = "pecl"   ：从 PECL 下载源码，用本次安装自带的 phpize / php-config 编译安装，
-#                   并写入受管配置块（不依赖 PHP 默认已不再携带的 pecl 命令）
+# kind = "bundled"：Unix 随本次构建一起编译进 PHP（configure 已启用），始终可用；
+#                    Windows 官方 PHP 中带 php_<id>.dll 的扩展按预编译 DLL 启用，无对应 DLL 的为静态内置
+# kind = "pecl"   ：Unix 从 PECL 下载源码，用本次安装自带的 phpize / php-config 编译安装并写入受管配置块
+#                    （不依赖 PHP 默认已不再携带的 pecl 命令）；Windows 仅识别手动放入扩展目录的预编译 DLL
 
 [[extensions]]
 id = "openssl"

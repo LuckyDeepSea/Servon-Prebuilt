@@ -85,6 +85,7 @@ bin = { server = "bin/mysqld.exe", client = "bin/mysql.exe", dump = "bin/mysqldu
 [start]
 program = "{bin:server}"
 args = ["--defaults-file={config}"]
+stop_command = ["{bin:admin}", "--protocol=TCP", "-h", "{host}", "-P", "{port:client}", "-u", "{user}", "shutdown"]
 ready_timeout_secs = 90
 grace_secs = 20
 

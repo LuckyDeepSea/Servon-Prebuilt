@@ -80,6 +80,7 @@ timeout_secs = 600
 [start]
 program = "{bin:server}"
 args = ["{config}"]
+stop_command = ["{bin:client}", "-h", "{host}", "-p", "{port:client}", "shutdown"]
 ready_timeout_secs = 30
 grace_secs = 10
 

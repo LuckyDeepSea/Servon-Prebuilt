@@ -65,11 +65,17 @@ checksum_url = "{source}/v{version}/SHASUMS256.txt"
 strip_components = 1
 bin = { node = "node.exe", npm = "npm.cmd", npx = "npx.cmd" }
 
+[platforms."windows-x86_64".env]
+PATH = "{install};{data};$PATH"
+
 [platforms."windows-aarch64"]
 url = "{source}/v{version}/node-v{version}-win-arm64.zip"
 checksum_url = "{source}/v{version}/SHASUMS256.txt"
 strip_components = 1
 bin = { node = "node.exe", npm = "npm.cmd", npx = "npx.cmd" }
+
+[platforms."windows-aarch64".env]
+PATH = "{install};{data};$PATH"
 
 [[versions]]
 version = "26.15.0"

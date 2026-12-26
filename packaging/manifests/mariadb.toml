@@ -49,6 +49,7 @@ notes = "官方归档仅提供 Linux bintar 与 Windows 包；macOS 需自行编
 [start]
 program = "{bin:server}"
 args = ["--defaults-file={config}"]
+stop_command = ["{bin:admin}", "--protocol=TCP", "-h", "{host}", "-P", "{port:client}", "-u", "{user}", "shutdown"]
 ready_timeout_secs = 90
 grace_secs = 20
 

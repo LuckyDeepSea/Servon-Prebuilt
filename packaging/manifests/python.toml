@@ -17,7 +17,6 @@ pip = "bin/pip3"
 [env]
 PYTHONHOME = "{install}"
 VIRTUAL_ENV = "{data}/venvs/default"
-PATH = "{install}/bin:{data}/venvs/default/bin:$PATH"
 PIP_CACHE_DIR = "{data}/.pip-cache"
 UV_CACHE_DIR = "{data}/.uv-cache"
 

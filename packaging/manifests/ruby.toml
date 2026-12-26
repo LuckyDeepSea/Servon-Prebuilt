@@ -84,6 +84,9 @@ args = [
   "--disable-install-doc",
   "--enable-shared",
   "?if:openssl_prefix:--with-openssl-dir={openssl_prefix}",
+  # macOS Xcode 26.6 / Apple clang 21 + 新 SDK 下 configure 的 __func__ 探测会被误判失败，
+  # 导致 config.h 缺少 RUBY_FUNCTION_NAME_STRING；显式指定 C99 标准标识符跳过探测
+  "?if:macos:rb_cv_function_name_string=__func__",
 ]
 # 旧 Ruby/OpenSSL 在新编译器（clang / GCC）下的告警与非 C23 声明兼容；
 # macOS 旧 Ruby（<=3.2）的 Clang 兼容参数按 build.variable_rules 注入 {platform_cflags}
