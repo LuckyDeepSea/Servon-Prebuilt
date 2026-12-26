@@ -84,7 +84,7 @@ bin = { server = "bin/mysqld.exe", client = "bin/mysql.exe", dump = "bin/mysqldu
 
 [start]
 program = "{bin:server}"
-args = ["--defaults-file={config}"]
+args = ["--defaults-file={config}", "?windows:--console"]
 stop_command = ["{bin:admin}", "--protocol=TCP", "-h", "{host}", "-P", "{port:client}", "-u", "{user}", "shutdown"]
 ready_timeout_secs = 90
 grace_secs = 20
@@ -97,7 +97,19 @@ port = "client"
 [[init.steps]]
 label = "初始化数据目录"
 program = "{bin:server}"
-args = ["--initialize-insecure", "--datadir={data}", "--basedir={install}"]
+# MySQL 8.0+ 要求初始化时的 lower_case_table_names 与运行配置一致，
+# 否则临时启动设置密码时会因数据字典设置不匹配立即退出（exit 1）：
+# macOS / Windows 固定 2（Windows 默认 1），Linux 取表单字段值（默认 0）。
+# --console 仅 Windows 生效，让错误输出进入 stderr 以便日志与启动失败提示捕获。
+args = [
+  "--initialize-insecure",
+  "--datadir={data}",
+  "--basedir={install}",
+  "?windows:--lower-case-table-names=2",
+  "?macos:--lower-case-table-names=2",
+  "?linux:--lower-case-table-names={fields.lower_case_table_names}",
+  "?windows:--console",
+]
 timeout_secs = 600
 
 [config]
@@ -131,7 +143,11 @@ lower_case_table_names = 2
 {% else %}
 lower_case_table_names = {{ fields.lower_case_table_names }}
 {% endif %}
+# Windows 不启用 skip-name-resolve：初始化阶段通过 TCP root@localhost 免密登录设置密码，
+# 开启后 127.0.0.1 连接无法匹配 'root'@'localhost' 账户（Unix 走 Socket 不受影响）。
+{% if os != 'windows' %}
 skip-name-resolve
+{% endif %}
 
 [client]
 port = {{ ports.client }}
@@ -241,7 +257,8 @@ label = "表名大小写"
 field_type = "select"
 default = "0"
 restart = "restart"
-description = "macOS / Windows 固定为 2（大小写不敏感文件系统）；Linux 可选 0/1，修改后需要重新初始化数据目录"
+platforms = ["linux"]
+description = "仅 Linux 可配置（macOS / Windows 固定为 2，大小写不敏感文件系统）；修改后需要重新初始化数据目录"
 options = [
   { value = "0", label = "0 · 区分大小写" },
   { value = "1", label = "1 · 不区分（存储为小写）" },

@@ -584,10 +584,10 @@ export function isSafeVersion(value) {
   );
 }
 
-/** 单段路径组件跨平台安全（拒绝 `..`、路径分隔符、控制字符、Windows 保留名与尾随点/空格）。 */
+/** 单段路径组件跨平台安全（拒绝 `.`/`..` 整段、路径分隔符、控制字符、Windows 保留名与尾随点/空格）。 */
 export function isSafePathComponent(part) {
   if (typeof part !== 'string' || part.length === 0 || part.length > 255) return false;
-  if (part === '.' || part === '..' || part.includes('..')) return false;
+  if (part === '.' || part === '..') return false;
   if (/[\\/:\0]/.test(part) || /[\x00-\x1f\x7f]/.test(part)) return false;
   if (part.endsWith('.') || part.endsWith(' ')) return false;
   const stem = part.split('.')[0].toUpperCase();
@@ -605,7 +605,7 @@ export function isSafeRelativePath(value) {
   );
 }
 
-/** 归档条目路径校验（tar / zip 列表与解压前共用）：拒绝绝对路径、`..`、反斜杠、盘符与控制字符。 */
+/** 归档条目路径校验（tar / zip 列表与解压前共用）：拒绝绝对路径、`..` 路径段、反斜杠、盘符与控制字符（允许文件名内含 `..`）。 */
 export function validateArchiveEntries(entries, label = '归档') {
   for (const raw of entries) {
     let entry = String(raw).trim();

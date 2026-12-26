@@ -87,6 +87,10 @@ args = [
   # macOS Xcode 26.6 / Apple clang 21 + 新 SDK 下 configure 的 __func__ 探测会被误判失败，
   # 导致 config.h 缺少 RUBY_FUNCTION_NAME_STRING；显式指定 C99 标准标识符跳过探测
   "?if:macos:rb_cv_function_name_string=__func__",
+  # macOS 27 SDK 声明了运行时不存在的 dup3/pipe2，弱链接会在 miniruby 启动时段错误；
+  # 构建主机为 macOS < 27 时显式禁用这两个探测，回退到 dup2/pipe + FD_CLOEXEC
+  "?if:macos:ac_cv_func_dup3=no",
+  "?if:macos:ac_cv_func_pipe2=no",
 ]
 # 旧 Ruby/OpenSSL 在新编译器（clang / GCC）下的告警与非 C23 声明兼容；
 # macOS 旧 Ruby（<=3.2）的 Clang 兼容参数按 build.variable_rules 注入 {platform_cflags}

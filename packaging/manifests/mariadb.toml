@@ -48,7 +48,7 @@ notes = "官方归档仅提供 Linux bintar 与 Windows 包；macOS 需自行编
 
 [start]
 program = "{bin:server}"
-args = ["--defaults-file={config}"]
+args = ["--defaults-file={config}", "?windows:--console"]
 stop_command = ["{bin:admin}", "--protocol=TCP", "-h", "{host}", "-P", "{port:client}", "-u", "{user}", "shutdown"]
 ready_timeout_secs = 90
 grace_secs = 20
@@ -61,7 +61,8 @@ port = "client"
 [[init.steps]]
 label = "初始化数据目录"
 program = "{bin:server}"
-args = ["--initialize-insecure", "--datadir={data}", "--basedir={install}"]
+# --console 仅 Windows 生效，让错误输出进入 stderr 以便日志与启动失败提示捕获。
+args = ["--initialize-insecure", "--datadir={data}", "--basedir={install}", "?windows:--console"]
 timeout_secs = 600
 
 [config]
@@ -88,7 +89,11 @@ long_query_time = {{ fields.long_query_time }}
 max_allowed_packet = {{ fields.max_allowed_packet }}
 wait_timeout = {{ fields.wait_timeout }}
 innodb_flush_log_at_trx_commit = {{ fields.innodb_flush_log_at_trx_commit }}
+# Windows 不启用 skip-name-resolve：初始化阶段通过 TCP root@localhost 免密登录设置密码，
+# 开启后 127.0.0.1 连接无法匹配 'root'@'localhost' 账户（Unix 走 Socket 不受影响）。
+{% if os != 'windows' %}
 skip-name-resolve
+{% endif %}
 
 [client]
 port = {{ ports.client }}
