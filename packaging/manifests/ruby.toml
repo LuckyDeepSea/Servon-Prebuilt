@@ -84,9 +84,15 @@ args = [
   "--disable-install-doc",
   "--enable-shared",
   "?if:openssl_prefix:--with-openssl-dir={openssl_prefix}",
-  # macOS Xcode 26.6 / Apple clang 21 + 新 SDK 下 configure 的 __func__ 探测会被误判失败，
-  # 导致 config.h 缺少 RUBY_FUNCTION_NAME_STRING；显式指定 C99 标准标识符跳过探测
+  # macOS runner 预装的 Homebrew gmp 以更高的系统版本构建，而产物统一按 macOS 11.0 部署目标链接；
+  # configure 找到 gmp.h 并把 -lgmp 加入 LIBS 后，后续链接探测的 ld 版本告警会写进 stderr，
+  # Ruby 的 RUBY_WERROR_FLAG 把任何 conftest stderr 都视为探测失败（实际编译/链接并未失败）：
+  # - __func__ 探测失败 → config.h 缺少 RUBY_FUNCTION_NAME_STRING；
+  # - TLS 探测失败 → config.h 缺少 RB_THREAD_LOCAL_SPECIFIER，Ruby 4.1 的 M:N 调度器会无条件调用
+  #   仅在 TLS 分支定义的 rb_current_ec_set，链接 miniruby 时报未定义符号。
+  # clang 在 macOS 上必然支持这两个标识，直接提供 configure 缓存变量跳过被污染的链接探测
   "?if:macos:rb_cv_function_name_string=__func__",
+  "?if:macos:rb_cv_tls_specifier=_Thread_local",
   # macOS 27 SDK 声明了运行时不存在的 dup3/pipe2，弱链接会在 miniruby 启动时段错误；
   # 构建主机为 macOS < 27 时显式禁用这两个探测，回退到 dup2/pipe + FD_CLOEXEC
   "?if:macos:ac_cv_func_dup3=no",
