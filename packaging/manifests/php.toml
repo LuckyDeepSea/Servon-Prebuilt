@@ -598,6 +598,8 @@ port = "fpm"
 [config]
 file = "php-fpm.conf"
 extension_file = "php.ini"
+# Windows 使用 php-cgi -b，仅 php.ini 生效；php-fpm.conf 仅 macOS / Linux FPM 使用
+main_file_platforms = ["macos", "linux"]
 syntax = "ini"
 validate = ["?unix:{bin:fpm}", "?unix:-t", "?unix:-y", "?unix:{config}"]
 
@@ -658,10 +660,11 @@ label = "监听方式"
 field_type = "select"
 default = "socket"
 restart = "restart"
-description = "socket 模式性能更好且天然隔离；port 模式便于跨工具调试"
+create = true
+description = "Unix Socket 不占 TCP 端口、多个实例天然互不冲突（推荐）；TCP 端口便于跨工具调试，端口冲突会报错或自动顺延"
 options = [
-  { value = "socket", label = "Unix Socket（推荐）" },
-  { value = "port", label = "TCP 端口" },
+  { value = "socket", label = "Unix Socket（推荐，不占端口）" },
+  { value = "port", label = "TCP 端口（127.0.0.1）" },
 ]
 platforms = ["macos", "linux"]
 
