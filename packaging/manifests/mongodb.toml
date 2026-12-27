@@ -108,7 +108,7 @@ key = "authorization"
 label = "启用访问控制"
 field_type = "boolean"
 default = false
-description = "开启前请先创建管理员用户，否则实例将无法登录"
+description = "启用后由 Servon 使用实例管理员账号认证；首次连接若尚无管理员账号会通过本机 localhost 例外自动创建"
 
 [[config.fields]]
 key = "verbosity"

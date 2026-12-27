@@ -118,7 +118,8 @@ const fetchText = async (url) => {
   return response.text();
 };
 
-/** 与主仓库 discover 一致的轻量产物探活：2xx/3xx 存在，4xx（408/429 除外）视为不存在，5xx/网络异常返回未知。 */
+/** 与主仓库 discover 一致的轻量产物探活：2xx/3xx 存在；仅 404/410 视为不存在；
+ *  其它 4xx（401/403/405/408/416/429/451 等 WAF / 限流 / 方法限制）与 5xx / 网络异常返回未知并保留候选。 */
 const probeUrl = async (url) => {
   try {
     const response = await fetch(url, {
@@ -133,8 +134,7 @@ const probeUrl = async (url) => {
       // 忽略关闭响应体失败
     }
     if (response.status >= 200 && response.status < 400) return true;
-    if (response.status === 408 || response.status === 429) return null;
-    if (response.status >= 400 && response.status < 500) return false;
+    if (response.status === 404 || response.status === 410) return false;
     return null;
   } catch {
     return null;
@@ -619,14 +619,13 @@ for (const manifest of manifests.values()) {
     entry.exclude = [...new Set([...(entry.exclude ?? []), ...(builtin.exclude ?? [])])];
   }
   const minLine = deriveFloorLine(minVersionOverrides.get(id) ?? defaultFloor, entries);
-  const newest = entries[0]?.version ?? '';
-  let candidates = selectEntriesByMinLine(entries, minLine, perLine);
-  // verify_url：探测源码 / 二进制包是否存在（取最新 30 个候选，与主仓库发现口径一致）
+  // verify_url：探测源码 / 二进制包是否存在（取排序后的最新 30 个条目，必须在按发行线选择之前执行，
+  // 这样某条线最新补丁 404 时还能回退到上一补丁，与主仓库发现口径一致）
   if (manifest.latest.verify_url) {
     const preferredSources = (manifest.sources ?? []).filter((source) => source.region !== 'cn');
     const base = (preferredSources[0] ?? manifest.sources?.[0])?.base ?? '';
     const kept = [];
-    for (const [index, entry] of candidates.entries()) {
+    for (const [index, entry] of entries.entries()) {
       if (index >= 30) {
         kept.push(entry);
         continue;
@@ -647,8 +646,11 @@ for (const manifest of manifests.values()) {
       }
       kept.push(entry);
     }
-    candidates = kept;
+    entries.splice(0, entries.length, ...kept);
   }
+  let candidates = selectEntriesByMinLine(entries, minLine, perLine);
+  // 探活丢弃了 404/410 的最新条目后，最新版本以剩余条目为准（影响 EOL 判定基准）
+  const newest = entries[0]?.version ?? '';
   // verify_platforms：逐平台探活，上游停止发布的平台写入 exclude
   if (manifest.latest.verify_platforms && manifest.sources?.length) {
     const preferredSources = manifest.sources.filter((source) => source.region !== 'cn');

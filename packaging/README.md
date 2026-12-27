@@ -68,7 +68,7 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | `--dry-run` | 跳过下载、解压、构建、可重定位、打包与写索引（不建目录），只打印计划与构建命令；**仍会校验参数 / 模板变量，并执行构建工具预检、overrides 解析和依赖库头文件探测**（缺工具、缺头文件或 brew 公式未安装时同样报错） |
 
 - **元数据**：`merge-index.mjs` 对同版本条目合并 `vars` / `bin` / `exclude` 并保留/更新 `sha256` / `release_date` / `notes` / `sources`（本轮提供的 `sha256` / `release_date` / `notes` 覆盖历史值，未提供则沿用历史值）；合并后再次执行 `validateIndexData` 后才写盘。
-- **自动发现的探活**：`plan.mjs` 支持 `[latest].verify_url`（最新 30 个候选做 Range 探活，4xx 丢弃、网络/5xx 保留）与 `verify_platforms`（逐平台探活，不存在平台写入 `exclude`，矩阵与已构建跳过判断均排除该平台）；`vars_url` + `vars_pattern` 按版本补充平台变量（如 PHP Windows `vs`，不覆盖已有 vars）；内置清单中版本级 `vars` / `sha256` / `exclude` 优先于发现模板。
+- **自动发现的探活**：`plan.mjs` 支持 `[latest].verify_url`（对排序后的最新 30 个条目做 Range 探活，且在按发行线选择之前执行——某条线最新补丁 404 时可回退到上一补丁；仅 404 / 410 丢弃，其它 4xx（WAF / 限流 / 方法限制）、网络 / 5xx 保留）与 `verify_platforms`（逐平台探活，不存在平台写入 `exclude`，矩阵与已构建跳过判断均排除该平台）；`vars_url` + `vars_pattern` 按版本补充平台变量（如 PHP Windows `vs`，不覆盖已有 vars）；内置清单中版本级 `vars` / `sha256` / `exclude` 优先于发现模板。
 - **macOS 部署目标**：构建统一注入 `MACOSX_DEPLOYMENT_TARGET`（默认 `11.0`，可由环境覆盖），产物索引记录 `min_macos`（从 Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_MACOSX` 取最高值，回退部署目标）；`verify.mjs` 校验每个 Mach-O 的 `minos` 不高于索引声明的 `min_macos`。该环境变量是 clang / ld 的标准部署目标入口（不设置会默认指向 runner 的较新 SDK，`min_macos` 也失去 11.0 基线意义）。PHP < 7.4 的旧 libtool 只识别 `10.*` 部署目标，清单在 configure 前自动把 Darwin 分支扩展到 `10.* | 1[1-9].* | [2-9][0-9].*`，避免共享扩展链接缺少 `-undefined dynamic_lookup`；其余源码构建服务无此旧 libtool 限制（nginx / redis 非 autotools，memcached 无 libtool，ruby 固定使用 `-undefined dynamic_lookup`，apache 使用现代 APR libtool，postgresql macOS 使用官方预编译包）。
 - **构建依赖**：`build.requires_libs` 支持 `?if:<cond>:<header>` 版本条件（如 nginx `< 1.25.1` 的 HTTP/2 模块需要 `nghttp2/nghttp2.h`）；条件按与主仓库 `services/generic.rs` 相同的版本比较语义求值，`build.mjs` / `deps.mjs` 均使用该约定。
 - **归档安全**：源码归档与发布后校验归档在解压前先列出条目并校验路径（拒绝绝对路径、`.`/`..` 路径段、反斜杠、盘符与控制字符；文件名内部连续点如 `n_number_-1.0..json` 允许），并校验 tar 符号链接 / 硬链接目标不越出归档根；源码解压后额外校验符号链接不指向源码根之外；归并源码顶层目录时原样保留相对符号链接（`verbatimSymlinks`），不解析成指向原内层目录的绝对路径。
@@ -211,7 +211,7 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
      （不会当成非二进制静默跳过）。
    - 归档中的符号链接不得指向绝对路径；其相对目标解析后必须仍在解压根目录内且目标存在（悬空 / 越界链接判失败）。
 
-任何一项不过，publish job 失败（产物已上传，但会收到失败通知）。
+任何一项不过，publish job 失败（产物已上传，但会收到失败通知）。`verify.mjs` 只校验本轮新上传 / 覆盖的已规划产物（fresh）与已发布索引的结构 / 签名 / 一致性；已发布索引中其它历史资产的 URL 可达性不在每次发布校验范围内。
 
 **校验工具必须在 publish 环境里安装**：`binutils`（提供 `readelf`）。`publish` action 显式
 `apt-get install`，工具缺失时 `verify.mjs` **直接报错**而不是静默跳过。

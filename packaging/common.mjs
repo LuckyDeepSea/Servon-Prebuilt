@@ -360,18 +360,62 @@ export const compareVersions = (a, b) => {
 /** 版本降序比较（供 `sort` 用，最新的在前）。 */
 export const compareVersionsDesc = (a, b) => compareVersions(b, a);
 
-/** 版本需求比较：缺失段补 0（11.0 与 11.0.0 相等），与主仓库 core/libs.rs::version_less 一致。 */
+/**
+ * 版本需求比较：与主仓库 `core/libs.rs::version_less` / `util::compare_versions_padded` 同构——
+ * 按字母 / 数字分段比较，缺失尾部纯零数字段视为 0（`2.39 == 2.39.0`、`11.0 == 11.0.0`），
+ * 保留预发布文本段语义（`8.4.0RC1 < 8.4.0`）；用于索引 `min_macos` 等版本门槛校验。
+ */
 export const compareVersionRequirement = (left, right) => {
-  const parse = (value) =>
-    String(value)
-      .split('.')
-      .map((part) => Number.parseInt(part, 10) || 0);
-  const a = parse(left);
-  const b = parse(right);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const l = a[index] ?? 0;
-    const r = b[index] ?? 0;
-    if (l !== r) return l - r;
+  const splitTokens = (value) => {
+    const out = [];
+    let current = '';
+    let numeric = false;
+    for (const ch of String(value)) {
+      const isNum = ch >= '0' && ch <= '9';
+      if (current && isNum !== numeric) {
+        out.push([numeric, current]);
+        current = '';
+      }
+      numeric = isNum;
+      if (/[0-9A-Za-z]/.test(ch)) {
+        current += ch;
+      } else if (current) {
+        out.push([numeric, current]);
+        current = '';
+      }
+    }
+    if (current) out.push([numeric, current]);
+    return out;
+  };
+  const cmpNumeric = (a, b) => {
+    const x = a.replace(/^0+/, '');
+    const y = b.replace(/^0+/, '');
+    if (x.length !== y.length) return x.length - y.length;
+    if (x === y) return 0;
+    return x < y ? -1 : 1;
+  };
+  const isZero = (value) => /^0+$/.test(value);
+  const leftTokens = splitTokens(left);
+  const rightTokens = splitTokens(right);
+  for (let index = 0; index < Math.max(leftTokens.length, rightTokens.length); index += 1) {
+    const l = leftTokens[index];
+    const r = rightTokens[index];
+    if (!l && !r) return 0;
+    let order = 0;
+    if (!l && r) {
+      order = r[0] ? (isZero(r[1]) ? 0 : -1) : 1;
+    } else if (l && !r) {
+      order = l[0] ? (isZero(l[1]) ? 0 : 1) : -1;
+    } else if (l[0] && r[0]) {
+      order = cmpNumeric(l[1], r[1]);
+    } else if (l[0] && !r[0]) {
+      order = 1;
+    } else if (!l[0] && r[0]) {
+      order = -1;
+    } else if (l[1] !== r[1]) {
+      order = l[1] < r[1] ? -1 : 1;
+    }
+    if (order !== 0) return order;
   }
   return 0;
 };
