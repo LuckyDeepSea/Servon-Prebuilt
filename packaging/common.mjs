@@ -7,6 +7,17 @@ import { fileURLToPath } from 'node:url';
 /** 仓库根目录（`packaging/` 的上一级）。 */
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+/** 平台键白名单（与主仓 `manifest/model.rs::is_platform_key` 一致；索引 exclude / tools 等共用）。 */
+export const PLATFORM_KEYS = Object.freeze([
+  'macos-x86_64',
+  'macos-aarch64',
+  'linux-x86_64',
+  'linux-aarch64',
+  'windows-x86_64',
+  'windows-aarch64',
+]);
+export const PLATFORM_KEY_SET = new Set(PLATFORM_KEYS);
+
 /** 头文件首段 / 工具名 → Homebrew 公式名（很多库 keg-only 且带版本后缀）。 */
 export const BREW_FORMULA = {
   // 默认用 openssl@3（LTS，EOL 2030-04）：所有服务、所有版本都兼容。
@@ -657,7 +668,7 @@ export function isSafeVersion(value) {
 export function isSafePathComponent(part) {
   if (typeof part !== 'string' || part.length === 0 || part.length > 255) return false;
   if (part === '.' || part === '..') return false;
-  if (/[\\/:\0]/.test(part) || /[\x00-\x1f\x7f]/.test(part)) return false;
+  if (/[\\/:\0]/.test(part) || /[\u0000-\u001f\u007f-\u009f]/.test(part)) return false;
   if (part.endsWith('.') || part.endsWith(' ')) return false;
   const stem = part.split('.')[0].toUpperCase();
   return !/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(stem);
@@ -712,7 +723,7 @@ export function validateTarLinks(entries, verboseLines, label = '归档') {
       target.startsWith('/') ||
       target.includes('\\') ||
       /^[A-Za-z]:/.test(target) ||
-      /[\x00-\x1f\x7f]/.test(target)
+      /[\u0000-\u001f\u007f-\u009f]/.test(target)
     ) {
       throw new Error(`${label} 含不安全链接目标：${target}`);
     }
@@ -848,13 +859,17 @@ export function validateIndexData(data, label = '索引') {
             (source) =>
               typeof source !== 'string' ||
               source.trim().length === 0 ||
-              /[\x00-\x1f\x7f]/.test(source),
+              /[\u0000-\u001f\u007f-\u009f]/.test(source),
           ))
       ) {
         throw new Error(`${label} 中 ${service} ${entry.version} 的来源标记非法`);
       }
-      if (entry.exclude !== undefined && (!Array.isArray(entry.exclude) || entry.exclude.some((v) => typeof v !== 'string'))) {
-        throw new Error(`${label} 中 ${service} ${entry.version} 的 exclude 非法`);
+      if (
+        entry.exclude !== undefined &&
+        (!Array.isArray(entry.exclude) ||
+          entry.exclude.some((v) => typeof v !== 'string' || !PLATFORM_KEY_SET.has(v)))
+      ) {
+        throw new Error(`${label} 中 ${service} ${entry.version} 的 exclude 非法（应为 <os>-<arch> 平台键）`);
       }
       const artifacts = entry.artifacts ?? [];
       const seenPlatforms = new Set();

@@ -13,6 +13,7 @@ import { appendFileSync, readFileSync, readdirSync, existsSync, mkdirSync, write
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import {
+  PLATFORM_KEYS,
   ROOT,
   compareVersions,
   compareVersionsDesc,
@@ -65,12 +66,32 @@ for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.to
   validateBuildVariableRules(manifest.build, `清单 ${file}`);
   manifests.set(manifest.id, manifest);
 }
-// 仅构建 macOS / Linux（Windows 官方预编译或清单未声明，不排构建 job）
-const SUPPORTED_PLATFORMS = new Set([
-  'macos-x86_64',
-  'macos-aarch64',
-  'linux-x86_64',
-  'linux-aarch64',
+// 仅构建 macOS / Linux（Windows 官方预编译或清单未声明，不排构建 job）；平台键来自 common.mjs 单一来源
+const SUPPORTED_PLATFORMS = new Set(
+  PLATFORM_KEYS.filter((key) => key.startsWith('macos-') || key.startsWith('linux-')),
+);
+// 已实现的 [latest] 字段白名单：新增字段若未接入规划器直接失败，避免未来再次静默忽略
+const IMPLEMENTED_LATEST_FIELDS = new Set([
+  'kind',
+  'url',
+  'repo',
+  'pattern',
+  'json_key',
+  'json_field',
+  'json_items',
+  'json_skip_flag',
+  'json_sha256',
+  'checksum_url',
+  'vars_url',
+  'vars_pattern',
+  'github_repo',
+  'github_pattern',
+  'eol_api',
+  'vars_template',
+  'github_mode',
+  'github_per_page',
+  'verify_url',
+  'verify_platforms',
 ]);
 
 if (manifests.size === 0) {
@@ -140,6 +161,25 @@ const probeUrl = async (url) => {
     return null;
   }
 };
+
+/** 有限并发执行异步任务（保持结果顺序），避免探活串行拖慢规划或无界并发压垮上游。 */
+const mapLimit = async (items, limit, fn) => {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+};
+
+// 逐平台探活总预算（与主仓库 MAX_PLATFORM_PROBES 对齐），耗尽后未探测平台保持不排除
+const MAX_PLATFORM_PROBES = 120;
 
 /** 目录页：按正则抓版本号（命名分组 `version`）。 */
 const versionParts = (version) => {
@@ -577,6 +617,15 @@ for (const manifest of manifests.values()) {
     continue;
   }
   plannedServices += 1;
+  const unsupportedLatest = Object.keys(manifest.latest).filter(
+    (field) => !IMPLEMENTED_LATEST_FIELDS.has(field),
+  );
+  if (unsupportedLatest.length > 0) {
+    console.error(
+      `${id} 的 [latest] 使用了 plan.mjs 尚未支持的字段：${unsupportedLatest.join('、')}；请先实现或移除后再规划，避免静默忽略导致版本提取错误`,
+    );
+    process.exit(1);
+  }
 
   const defaultFloor = DEFAULT_MIN_VERSIONS[id];
   if (!defaultFloor) {
@@ -624,29 +673,28 @@ for (const manifest of manifests.values()) {
   if (manifest.latest.verify_url) {
     const preferredSources = (manifest.sources ?? []).filter((source) => source.region !== 'cn');
     const base = (preferredSources[0] ?? manifest.sources?.[0])?.base ?? '';
-    const kept = [];
-    for (const [index, entry] of entries.entries()) {
-      if (index >= 30) {
-        kept.push(entry);
-        continue;
-      }
+    const head = entries.slice(0, 30);
+    const tail = entries.slice(30);
+    const probes = await mapLimit(head, 8, async (entry) => {
       const url = expandVars(manifest.latest.verify_url, {
         ...(entry.vars ?? {}),
         version: entry.version,
         source: base,
       });
       if (!url || !isSafeHttpUrl(url) || hasUnresolvedPlaceholders(url)) {
-        kept.push(entry);
-        continue;
+        return { entry, url: null, exists: null };
       }
-      const exists = await probeUrl(url);
+      return { entry, url, exists: await probeUrl(url) };
+    });
+    const kept = [];
+    for (const { entry, url, exists } of probes) {
       if (exists === false) {
         console.error(`  ⚠ ${id} ${entry.version} 产物不可用，跳过：${url}`);
         continue;
       }
       kept.push(entry);
     }
-    entries.splice(0, entries.length, ...kept);
+    entries.splice(0, entries.length, ...kept, ...tail);
   }
   let candidates = selectEntriesByMinLine(entries, minLine, perLine);
   // 探活丢弃了 404/410 的最新条目后，最新版本以剩余条目为准（影响 EOL 判定基准）
@@ -655,17 +703,26 @@ for (const manifest of manifests.values()) {
   if (manifest.latest.verify_platforms && manifest.sources?.length) {
     const preferredSources = manifest.sources.filter((source) => source.region !== 'cn');
     const base = (preferredSources[0] ?? manifest.sources[0])?.base ?? '';
+    let probeBudget = MAX_PLATFORM_PROBES;
     for (const entry of candidates) {
+      if (probeBudget <= 0) break;
       const vars = { ...(entry.vars ?? {}), version: entry.version, source: base };
-      const probed = new Map();
+      const urlToKeys = new Map();
       for (const [key, template] of Object.entries(manifest.platforms ?? {})) {
         if (!SUPPORTED_PLATFORMS.has(key)) continue;
         if ((entry.exclude ?? []).includes(key)) continue;
         const url = expandVars(template.url ?? '', vars);
         if (!url || !isSafeHttpUrl(url) || hasUnresolvedPlaceholders(url)) continue;
-        if (!probed.has(url)) probed.set(url, await probeUrl(url));
-        const exists = probed.get(url);
-        if (exists === false) {
+        const keys = urlToKeys.get(url) ?? [];
+        keys.push(key);
+        urlToKeys.set(url, keys);
+      }
+      const urls = [...urlToKeys.keys()].slice(0, probeBudget);
+      probeBudget -= urls.length;
+      const results = await mapLimit(urls, 8, async (url) => ({ url, exists: await probeUrl(url) }));
+      for (const { url, exists } of results) {
+        if (exists !== false) continue;
+        for (const key of urlToKeys.get(url) ?? []) {
           entry.exclude = [...new Set([...(entry.exclude ?? []), key])];
           console.error(`  ⚠ ${id} ${entry.version} 平台产物不可用，排除 ${key}`);
         }
@@ -762,12 +819,24 @@ const EOL_MACOS_X64_RUNNER = process.env.EOL_MACOS_X64_RUNNER || 'macos-15-intel
 const EOL_LINUX_X64_RUNNER = process.env.EOL_LINUX_X64_RUNNER || 'ubuntu-22.04';
 const EOL_LINUX_ARM_RUNNER = process.env.EOL_LINUX_ARM_RUNNER || 'ubuntu-22.04-arm';
 
-const targetsFor = (macX64, macArm64, linuxX64, linuxArm) => [
-  { os: macX64, target_os: 'darwin', arch: 'x64', key: 'macos-x86_64' },
-  { os: macArm64, target_os: 'darwin', arch: 'arm64', key: 'macos-aarch64' },
-  { os: linuxX64, target_os: 'linux', arch: 'x64', key: 'linux-x86_64' },
-  { os: linuxArm, target_os: 'linux', arch: 'arm64', key: 'linux-aarch64' },
-];
+const targetsFor = (macX64, macArm64, linuxX64, linuxArm) => {
+  const runners = {
+    'macos-x64': macX64,
+    'macos-arm64': macArm64,
+    'linux-x64': linuxX64,
+    'linux-arm64': linuxArm,
+  };
+  return PLATFORM_KEYS.filter((key) => SUPPORTED_PLATFORMS.has(key)).map((key) => {
+    const [osName, archName] = key.split('-');
+    const arch = archName === 'x86_64' ? 'x64' : 'arm64';
+    return {
+      os: runners[`${osName}-${arch}`],
+      target_os: osName === 'macos' ? 'darwin' : 'linux',
+      arch,
+      key,
+    };
+  });
+};
 const TARGETS_BY_TRACK = {
   maintained: targetsFor(MACOS_X64_RUNNER, MACOS_ARM64_RUNNER, LINUX_X64_RUNNER, LINUX_ARM_RUNNER),
   eol: targetsFor(EOL_MACOS_X64_RUNNER, EOL_MACOS_ARM64_RUNNER, EOL_LINUX_X64_RUNNER, EOL_LINUX_ARM_RUNNER),

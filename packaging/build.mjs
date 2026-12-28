@@ -56,6 +56,7 @@ import {
   validateArchiveEntries,
   validateTarLinks,
   validateBuildVariableRules,
+  validateIndexData,
 } from './common.mjs';
 
 const args = parseArgs();
@@ -968,6 +969,43 @@ for (const step of manifest.build.steps) {
   }
 }
 
+// ---------------------------------------------------------------- 3.4b Ruby 脚本 shebang 可重定位
+// `make install` / RubyGems 生成的 bin 脚本（gem / irb / erb / rdoc ...）首行会写死构建 prefix
+// 下的 ruby 路径；安装到 ~/.servon 后这些路径不存在。改为 `#!/usr/bin/env ruby`，
+// 由 PATH（Servon 运行时注入实例 bin 目录）解析到实例自带 ruby。
+if (!dryRun && service === 'ruby') {
+  const binDir = join(prefix, 'bin');
+  let rewritten = 0;
+  if (existsSync(binDir)) {
+    for (const file of walk(binDir)) {
+      const meta = lstatSync(file);
+      if (!meta.isFile() || meta.size > 2 * 1024 * 1024) continue;
+      const before = readFileSync(file, 'utf8');
+      const firstLine = before.split(/\r?\n/, 1)[0] ?? '';
+      if (!firstLine.startsWith('#!')) continue;
+      const trimmedLine = firstLine.trim();
+      if (trimmedLine === '#!/usr/bin/env ruby') continue;
+      const target = `${prefix}/bin/ruby`;
+      const tokens = trimmedLine.slice(2).trim().split(/\s+/).filter(Boolean);
+      if (tokens[0] === target) {
+        if (tokens.length > 1) {
+          // 带参数 shebang 无法在目标平台可靠传递（env -S 并非所有系统支持），直接失败暴露问题
+          throw new Error(`${file} 的 ruby shebang 带参数无法重定位：${firstLine}`);
+        }
+        writeFileSync(file, before.replace(/^#![^\n]*/, () => '#!/usr/bin/env ruby'));
+        chmodSync(file, 0o755);
+        rewritten += 1;
+        continue;
+      }
+      // 其它 ruby shebang（含构建前缀、无法重定位或格式不符）直接失败；与 verify.mjs 判定口径一致
+      if (/ruby/i.test(trimmedLine)) {
+        throw new Error(`${file} 的 ruby shebang 无法重定位：${firstLine}`);
+      }
+    }
+  }
+  console.log(`    已重定位 Ruby bin 脚本 shebang（${rewritten} 个）`);
+}
+
 // ---------------------------------------------------------------- 3.5 PHP 工具脚本可重定位
 // `make install` 生成的 php-config / phpize / phar 硬编码了构建机前缀（work/prefix）：
 // 安装到 ~/.servon 后 `phpize` 找不到 build 文件、`php-config --extension-dir` 指向不存在的
@@ -1400,6 +1438,11 @@ if (!dryRun) {
 // 冒烟检查：产物能否在本机跑起来（只告警不中断——目标机器环境可能不同）
 if (!dryRun) {
   const roles = { ...(manifest.bin ?? {}), ...(platform.bin ?? {}), ...(entry?.bin ?? {}) };
+  // 冒烟时把实例 bin/ 前置到 PATH：Ruby 等脚本型入口应使用包内解释器而不是构建机自带工具
+  const smokeEnv = {
+    ...process.env,
+    PATH: `${join(prefix, 'bin')}${delimiter}${process.env.PATH ?? ''}`,
+  };
   for (const [role, relPath] of Object.entries(roles)) {
     const binPath = join(prefix, relPath);
     if (!existsSync(binPath)) {
@@ -1407,15 +1450,22 @@ if (!dryRun) {
       throw new Error(`构建产物缺少清单声明的 bin 角色：${role} = ${relPath}`);
     }
     let output = '';
+    let ok = false;
     for (const flag of ['--version', '-v', '-V']) {
-      const probe = spawnSync(binPath, [flag], { encoding: 'utf8', timeout: 15000 });
-      output = `${probe.stdout ?? ''}${probe.stderr ?? ''}`.trim();
-      if (output) break;
+      const probe = spawnSync(binPath, [flag], { encoding: 'utf8', timeout: 15000, env: smokeEnv });
+      const text = `${probe.stdout ?? ''}${probe.stderr ?? ''}`.trim();
+      output = text || probe.error?.message || '';
+      if (!probe.error && probe.status === 0 && text) {
+        ok = true;
+        break;
+      }
     }
-    if (output) {
+    if (ok) {
       console.log(`    ✓ ${role}: ${output.split('\n')[0].slice(0, 80)}`);
     } else {
-      console.warn(`    ⚠ ${role}（${relPath}）没有输出任何版本信息，可能缺少运行时库`);
+      console.warn(
+        `    ⚠ ${role}（${relPath}）版本信息探测失败或没有输出（${output.split('\n')[0]?.slice(0, 120) || '无输出'}），可能缺少运行时库或 shebang 不可用`,
+      );
     }
   }
 }
@@ -1447,6 +1497,23 @@ if (!target) {
 target.artifacts = (target.artifacts ?? []).filter(
   (item) => !(item.os === PLATFORM.os && item.arch === ARCH),
 );
+// 预编译索引同时写入版本 vars 与源码校验和：主仓对「只在预编译索引、未进内置清单」的新版本
+// 仍需要 series/vs/version_sha 才能展开平台模板与源码编译回退
+const planVars = { ...(entry?.vars ?? {}), ...(planEntry?.vars ?? {}) };
+if (Object.keys(planVars).length > 0) {
+  target.vars = { ...(target.vars ?? {}), ...planVars };
+}
+const planSha = planEntry?.sha256 ?? entry?.sha256;
+if (planSha) target.sha256 = planSha;
+// 平台排除结果（verify_platforms / 清单 exclude）必须写进索引，否则应用侧会回落到清单平台模板（可能是死链）
+const planExclude = [
+  ...new Set([
+    ...(target.exclude ?? []),
+    ...(entry?.exclude ?? []),
+    ...(planEntry?.exclude ?? []),
+  ]),
+];
+if (planExclude.length > 0) target.exclude = planExclude;
 // Linux 产物记录构建机的 glibc：Servon 端会在安装前比对，本机更低时直接拒绝
 let minGlibc;
 if (osFamily === 'linux' && !dryRun) {
@@ -1484,7 +1551,11 @@ target.artifacts.push({
   // 平台模板的 bin 角色覆盖优先（与 Servon 端解析一致）
   bin: { ...(manifest.bin ?? {}), ...(platform.bin ?? {}), ...(entry?.bin ?? {}) },
 });
-if (!dryRun) writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);
+if (!dryRun) {
+  // 写盘前先按与主仓一致的索引规则校验，避免非法 vars/sha256 产物上传后到 publish 阶段才失败
+  validateIndexData(index, indexPath);
+  writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);
+}
 
 console.log(`  索引：${indexPath}`);
 console.log('✓ 完成');

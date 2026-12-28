@@ -416,7 +416,7 @@ jobs:
   build-eol-macos-arm64:
     name: "🏗️ EOL 构建（macOS arm64）"
     needs: [plan, warm-eol-macos-arm64]
-    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_macos_arm64 != '{"include":[]}' }}
+    if: ${{ always() && needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_macos_arm64 != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_eol_macos_arm64 }}
@@ -426,7 +426,7 @@ jobs:
   build-eol-macos-x64:
     name: "🏗️ EOL 构建（macOS x64）"
     needs: [plan, warm-eol-macos-x64]
-    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_macos_x64 != '{"include":[]}' }}
+    if: ${{ always() && needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_macos_x64 != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_eol_macos_x64 }}
@@ -436,7 +436,7 @@ jobs:
   build-eol:
     name: "🏗️ EOL 构建（Linux / 其他平台）"
     needs: [plan, warm-eol-linux-x64, warm-eol-linux-arm]
-    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_other != '{"include":[]}' }}
+    if: ${{ always() && needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_eol_other != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_eol_other }}
@@ -446,7 +446,7 @@ jobs:
   build-macos-arm64:
     name: "🏗️ 构建（macOS arm64）"
     needs: [plan, warm-macos-arm64]
-    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_macos_arm64 != '{"include":[]}' }}
+    if: ${{ always() && needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_macos_arm64 != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_macos_arm64 }}
@@ -456,7 +456,7 @@ jobs:
   build-macos-x64:
     name: "🏗️ 构建（macOS x64）"
     needs: [plan, warm-macos-x64]
-    if: ${{ needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_macos_x64 != '{"include":[]}' }}
+    if: ${{ always() && needs.plan.result == 'success' && !cancelled() && needs.plan.outputs.matrix_macos_x64 != '{"include":[]}' }}
     uses: ./.github/workflows/build-matrix.yml
     with:
       matrix: ${{ needs.plan.outputs.matrix_macos_x64 }}

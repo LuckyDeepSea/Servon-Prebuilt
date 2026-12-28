@@ -33,7 +33,7 @@ dist/
 ```
 
 索引里的每个产物都带 `sha256` 与 `skip_build: true`，Servon 会按免编译安装并校验；
-`validateIndexData` 还会校验 URL 控制字符/authority（仅允许 https，回环地址允许 http，拒绝 authority 中的 `@` / `\\`）、版本 vars 键值（与主仓库 `is_safe_template_var` 同规则）、`sources` 标记、布尔字段类型、`min_glibc` / `min_macos` 与 `notes`/`release_date` 类型，
+`validateIndexData` 还会校验 URL 控制字符/authority（仅允许 https，回环地址允许 http，拒绝 authority 中的 `@` / `\\`）、版本 `exclude` 平台键（仅 `<os>-<arch>` 白名单）、版本 vars 键值（与主仓库 `is_safe_template_var` 同规则）、`sources` 标记、布尔字段类型、`min_glibc` / `min_macos` 与 `notes`/`release_date` 类型，
 确保发布前 `verify.mjs` 通过的索引能被应用侧 `validate_remote` 接受。
 
 ## 用法
@@ -68,7 +68,8 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | `--dry-run` | 跳过下载、解压、构建、可重定位、打包与写索引（不建目录），只打印计划与构建命令；**仍会校验参数 / 模板变量，并执行构建工具预检、overrides 解析和依赖库头文件探测**（缺工具、缺头文件或 brew 公式未安装时同样报错） |
 
 - **元数据**：`merge-index.mjs` 对同版本条目合并 `vars` / `bin` / `exclude` 并保留/更新 `sha256` / `release_date` / `notes` / `sources`（本轮提供的 `sha256` / `release_date` / `notes` 覆盖历史值，未提供则沿用历史值）；合并后再次执行 `validateIndexData` 后才写盘。
-- **自动发现的探活**：`plan.mjs` 支持 `[latest].verify_url`（对排序后的最新 30 个条目做 Range 探活，且在按发行线选择之前执行——某条线最新补丁 404 时可回退到上一补丁；仅 404 / 410 丢弃，其它 4xx（WAF / 限流 / 方法限制）、网络 / 5xx 保留）与 `verify_platforms`（逐平台探活，不存在平台写入 `exclude`，矩阵与已构建跳过判断均排除该平台）；`vars_url` + `vars_pattern` 按版本补充平台变量（如 PHP Windows `vs`，不覆盖已有 vars）；内置清单中版本级 `vars` / `sha256` / `exclude` 优先于发现模板。
+- **索引元数据写入**：`build.mjs` 产出的版本条目同时写入规划得到的 `vars`、源码 `sha256` 与平台 `exclude`（`planEntry` 优先，内置清单版本字段兜底），让应用侧对「仅存在于预编译索引」的新版本仍可展开平台模板 / 源码编译回退，并跳过 verify_platforms / 清单排除的平台；`plan.mjs` 对源码构建服务的 `[latest]` 采用已实现字段白名单（未支持的 `strip_prefix` / `github_strip_prefix` / `include` / `limit` / `max_lines` / `max_age_years` 等字段直接失败而不是静默忽略）；`build.mjs` 写索引前调用 `validateIndexData` 提前拦截非法条目。
+- **自动发现的探活**：`plan.mjs` 支持 `[latest].verify_url`（对排序后的最新 30 个条目做 Range 探活，且在按发行线选择之前执行——某条线最新补丁 404 时可回退到上一补丁；仅 404 / 410 丢弃，其它 4xx（WAF / 限流 / 方法限制）、网络 / 5xx 保留）与 `verify_platforms`（逐平台探活，不存在平台写入 `exclude`，矩阵与已构建跳过判断均排除该平台）；两处探活均使用有限并发 8 路，逐平台探活按服务设置 `MAX_PLATFORM_PROBES = 120` 总预算（与主仓发现口径一致，预算耗尽后的平台不排除）；`vars_url` + `vars_pattern` 按版本补充平台变量（如 PHP Windows `vs`，不覆盖已有 vars）；内置清单中版本级 `vars` / `sha256` / `exclude` 优先于发现模板。
 - **macOS 部署目标**：构建统一注入 `MACOSX_DEPLOYMENT_TARGET`（默认 `11.0`，可由环境覆盖），产物索引记录 `min_macos`（从 Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_MACOSX` 取最高值，回退部署目标）；`verify.mjs` 校验每个 Mach-O 的 `minos` 不高于索引声明的 `min_macos`。该环境变量是 clang / ld 的标准部署目标入口（不设置会默认指向 runner 的较新 SDK，`min_macos` 也失去 11.0 基线意义）。PHP < 7.4 的旧 libtool 只识别 `10.*` 部署目标，清单在 configure 前自动把 Darwin 分支扩展到 `10.* | 1[1-9].* | [2-9][0-9].*`，避免共享扩展链接缺少 `-undefined dynamic_lookup`；其余源码构建服务无此旧 libtool 限制（nginx / redis 非 autotools，memcached 无 libtool，ruby 固定使用 `-undefined dynamic_lookup`，apache 使用现代 APR libtool，postgresql macOS 使用官方预编译包）。
 - **构建依赖**：`build.requires_libs` 支持 `?if:<cond>:<header>` 版本条件（如 nginx `< 1.25.1` 的 HTTP/2 模块需要 `nghttp2/nghttp2.h`）；条件按与主仓库 `services/generic.rs` 相同的版本比较语义求值，`build.mjs` / `deps.mjs` 均使用该约定。
 - **归档安全**：源码归档与发布后校验归档在解压前先列出条目并校验路径（拒绝绝对路径、`.`/`..` 路径段、反斜杠、盘符与控制字符；文件名内部连续点如 `n_number_-1.0..json` 允许），并校验 tar 符号链接 / 硬链接目标不越出归档根；源码解压后额外校验符号链接不指向源码根之外；归并源码顶层目录时原样保留相对符号链接（`verbatimSymlinks`），不解析成指向原内层目录的绝对路径。
@@ -98,7 +99,7 @@ GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认
   避免与系统 OpenSSL 3 的旧 API 不兼容（Linux 22.04/24.04 的 nginx EOL 1.25–1.29 因系统 OpenSSL 3.0 缺少
   QUIC API，不会启用 HTTP/3 模块）；
   旧源码还可能触发 GCC 新告警/旧归档（用 `-std=gnu17` 与针对性 `-Wno-error` 降级），清单与缓存会按实际日志继续补齐兼容。
-  Ruby 在 macOS 上通过 configure 缓存变量 `rb_cv_function_name_string=__func__`、`rb_cv_tls_specifier=_Thread_local` 显式指定函数名标识符与线程局部存储限定符，避开 Homebrew `gmp` 部署目标高于统一 macOS 11.0 触发的 `ld` 版本告警污染 `RUBY_WERROR_FLAG` 链接探测（`conftest.err` 非空即判失败），否则会分别缺失 `RUBY_FUNCTION_NAME_STRING` 与 `RB_THREAD_LOCAL_SPECIFIER`（Ruby 4.1 的 M:N 调度器无条件调用 `rb_current_ec_set`，缺宏时链接 `miniruby` 报未定义符号）；
+  Ruby 在 macOS 上通过 configure 缓存变量 `rb_cv_function_name_string=__func__`、`rb_cv_tls_specifier=_Thread_local` 显式指定函数名标识符与线程局部存储限定符，避开 Homebrew `gmp` 部署目标高于统一 macOS 11.0 触发的 `ld` 版本告警污染 `RUBY_WERROR_FLAG` 链接探测（`conftest.err` 非空即判失败），否则会分别缺失 `RUBY_FUNCTION_NAME_STRING` 与 `RB_THREAD_LOCAL_SPECIFIER`（Ruby 4.1 的 M:N 调度器无条件调用 `rb_current_ec_set`，缺宏时链接 `miniruby` 报未定义符号）；清单同时启用 `--enable-load-relative`，让安装后的 `rbconfig.rb` 通过 `TOPDIR` 按运行时位置推导 prefix（rbconfig 内 `CONFIG["prefix"] = (TOPDIR || DESTDIR + "<构建 prefix>")` 仍保留字面构建路径是生成格式，不是残留故障）；`build.mjs` 在安装后把 `bin/` 脚本指向构建 prefix 的 ruby shebang 重写为 `#!/usr/bin/env ruby`（旧 Ruby 下 RubyGems 生成的 `gem` / `irb` 等脚本首行为 `#!<构建 prefix>/bin/ruby`；新版 RubyGems 如 Ruby 4.0 生成 `#!/bin/sh` 壳跳板，首行不是 ruby shebang，内部再 `exec "$bindir/ruby"` 并第二行 `#!/usr/bin/env ruby`，build/verify 跳过且不误报）；带参数或其它形式的 ruby shebang 在 build 阶段直接失败；`verify.mjs` 对 `service=ruby` 校验每个 `rbconfig.rb` 含 `CONFIG["LIBRUBY_RELATIVE"] = "yes"` 且以 TOPDIR 推导 prefix、`bin/` 脚本 shebang 不含 `/.work/.../prefix`、Ruby 脚本统一为 `#!/usr/bin/env ruby`。首次启用该修复的 Ruby 预构建需要通过 CI `force=true` + `services=ruby`（或 CLI `plan.mjs --force-build ruby`）对 macOS/Linux × x64/arm64 四个平台重编；默认最低发行线 2.4 且 `--per-line` 默认 1，会选中从 2.4 起每条发行线的最新补丁并全部重编（约十余个版本 × 4 平台，耗时较长），只需更新当前版本线时可传 `--min-versions ruby=4.0`（按实际维护线调整）；同发行线更旧补丁需调大 `--per-line` 或单独补发，已发布但未重编的历史版本不会自动更新。
   清单 `[[build.variable_rules]]` 声明平台/版本构建参数，两个构建器按同一套条件求值并展开 `{platform_cflags}`（macOS 旧 Ruby（<3.3）的 Clang 兼容参数、macOS Memcached 的 `-DHAVE_HTONLL`、Apache 2.0 的 `-DSTACK=_STACK`、PHP <7.4 的 `-DU_USING_ICU_NAMESPACE=1`）与
   `platform_ldflags`（Linux 上的所有 Apache 2.x 都加 `-lcrypt` 供 htpasswd/support 等工具链接；预构建侧另把本次 EOL 旧 OpenSSL 的 `-L<prefix>/lib` 放到 LDFLAGS 最前，避免 apr-util 自带的 OpenSSL 路径抢先匹配）；
   EOL Apache 构建时包装 `apu-1-config` 过滤其输出中带 `openssl` 的库路径；两个构建器都注入平台变量 `macos`（macOS 为 `1`，其余为空），Apache 清单在 macOS 传 `--with-z=/usr`、Linux 传 `--with-z={zlib_prefix}`——Apache 的 `--with-z=<prefix>` 会把 `<prefix>/lib` 写进 LDFLAGS，Xcode SDK 自带的旧 `libapr-1.0.tbd` / `libaprutil-1.0.tbd` 会抢在 Homebrew APR/APU 前被链接（缺新版导出符号）；传 `/usr` 时 Apache 跳过添加 `-I/-L`，由 clang sysroot 找 zlib。Apache 2.3.x 在 configure 后修正 PCRE 兼容（PCRE 8.34+ 已移除 `pcre_info`，改用 `pcre_fullinfo(PCRE_INFO_CAPTURECOUNT)`，同 2.2/2.4）并确保 `PROGRAM_LDADD` 含 `$(PCRE_LIBS)`（旧 2.3 源码只在 `HTTPD_LDFLAGS` 即 `libmain.la` 之前带它，静态 libpcre.a 会先于 `util_pcre.o` 被扫描而无法解析符号；2.3.16 等已带则跳过）；EOL 使用旧 OpenSSL 时把其 `lib/pkgconfig` 前置到
@@ -186,6 +187,8 @@ gh release upload prebuilt assets/*/*.tar.gz --clobber
 PREBUILT_INDEX_SIGNING_KEY='<32 字节 seed base64>' node packaging/sign-index.mjs index.json index.json.sig
 gh release upload prebuilt index.json index.json.sig --clobber
 ```
+
+`sign-index.mjs` 在写签名前断言派生的 Ed25519 公钥必须等于 `common.mjs::INDEX_PUBLIC_KEY`（与 Actions secret 配置不一致时立即失败，避免上传客户端无法验证的索引）；`verify.mjs` 死变量已清理。
 
 ## 发布后校验（`verify.mjs`）
 

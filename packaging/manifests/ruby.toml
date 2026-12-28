@@ -83,6 +83,8 @@ args = [
   "--prefix={prefix}",
   "--disable-install-doc",
   "--enable-shared",
+  # 可重定位：运行时从二进制位置推导 prefix，避免 rbconfig / 标准库路径烧死构建机前缀
+  "--enable-load-relative",
   "?if:openssl_prefix:--with-openssl-dir={openssl_prefix}",
   # macOS runner 预装的 Homebrew gmp 以更高的系统版本构建，而产物统一按 macOS 11.0 部署目标链接；
   # configure 找到 gmp.h 并把 -lgmp 加入 LIBS 后，后续链接探测的 ld 版本告警会写进 stderr，

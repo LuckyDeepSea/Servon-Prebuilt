@@ -55,6 +55,8 @@ const failures = [];
 const notes = [];
 /** `${service}\0${version}\0${os}\0${arch}` → 已发布索引里的 artifact */
 const publishedArtifacts = new Map();
+/** `${service}\0${version}` → 已发布索引里的版本级元数据（vars / sha256） */
+const publishedEntries = new Map();
 
 // ---------- 1) 索引可匿名访问 ----------
 if (BASE_URL) {
@@ -94,6 +96,7 @@ if (BASE_URL) {
     const services = Object.keys(published.services);
     for (const [service, versions] of Object.entries(published.services)) {
       for (const entry of versions) {
+        publishedEntries.set(`${service}\0${entry.version}`, entry);
         for (const artifact of entry.artifacts ?? []) {
           publishedArtifacts.set(
             `${service}\0${entry.version}\0${artifact.os}\0${artifact.arch}`,
@@ -110,6 +113,8 @@ if (BASE_URL) {
 
 // ---------- 2) 收集本轮新发布的产物 ----------
 const fresh = [];
+/** `${service}\0${version}` → 本轮产物索引里的版本级元数据（vars / sha256 / exclude），按 key 收集全部 asset */
+const freshEntries = new Map();
 for (const dir of existsSync('assets') ? readdirSync('assets') : []) {
   const file = join('assets', dir, 'index.json');
   if (!existsSync(file)) continue;
@@ -123,6 +128,17 @@ for (const dir of existsSync('assets') ? readdirSync('assets') : []) {
   }
   for (const [service, versions] of Object.entries(data.services)) {
     for (const entry of versions) {
+      const key = `${service}\0${entry.version}`;
+      const list = freshEntries.get(key) ?? [];
+      list.push({
+        service,
+        version: entry.version,
+        vars: entry.vars ?? {},
+        sha256: entry.sha256,
+        exclude: entry.exclude ?? [],
+        file,
+      });
+      freshEntries.set(key, list);
       for (const artifact of entry.artifacts ?? []) {
         fresh.push({ service, version: entry.version, artifact });
       }
@@ -150,12 +166,19 @@ if (BASE_URL) {
 }
 
 // 本地发布产物（publish job 刚生成并上传的索引）同样必须结构合法且签名正确
+const localEntries = new Map();
 if (!existsSync('index.json')) {
   failures.push('缺少本地 index.json（发布前未合并索引）');
 } else {
   const localBytes = readFileSync('index.json');
   try {
-    validateIndexData(JSON.parse(localBytes.toString('utf8')), 'index.json');
+    const localIndex = JSON.parse(localBytes.toString('utf8'));
+    validateIndexData(localIndex, 'index.json');
+    for (const [service, versions] of Object.entries(localIndex.services ?? {})) {
+      for (const entry of versions) {
+        localEntries.set(`${service}\0${entry.version}`, entry);
+      }
+    }
   } catch (error) {
     failures.push(`本地 index.json 校验失败：${error.message}`);
   }
@@ -166,6 +189,51 @@ if (!existsSync('index.json')) {
     failures.push('本地 index.json 的 Ed25519 签名校验失败');
   }
 }
+
+// 版本级元数据（vars / sha256 / exclude）也必须被合并进发布索引，避免 S-88-11 新增字段静默丢失
+const entryMetaFingerprint = (entry) =>
+  JSON.stringify({
+    sha256: entry.sha256 ?? null,
+    vars: Object.fromEntries(
+      Object.entries(entry.vars ?? {}).sort(([left], [right]) => left.localeCompare(right)),
+    ),
+    exclude: [...new Set(entry.exclude ?? [])].sort(),
+  });
+const checkFreshEntryMeta = (label, map) => {
+  for (const [key, entries] of freshEntries) {
+    const first = entries[0];
+    const target = map.get(key);
+    if (!target) {
+      failures.push(`${label}缺少本轮版本条目：${first.service} ${first.version}`);
+      continue;
+    }
+    if (entries.some((entry) => entryMetaFingerprint(entry) !== entryMetaFingerprint(first))) {
+      failures.push(`本轮各产物索引的版本级元数据不一致：${first.service} ${first.version}`);
+    }
+    for (const freshEntry of entries) {
+      if (
+        freshEntry.sha256 !== undefined &&
+        (target.sha256 ?? null) !== (freshEntry.sha256 ?? null)
+      ) {
+        failures.push(`${label}丢失版本级 sha256：${freshEntry.service} ${freshEntry.version}`);
+      }
+      for (const [name, value] of Object.entries(freshEntry.vars ?? {})) {
+        if ((target.vars ?? {})[name] !== value) {
+          failures.push(`${label}丢失版本级 vars.${name}：${freshEntry.service} ${freshEntry.version}`);
+        }
+      }
+      for (const platformKey of freshEntry.exclude ?? []) {
+        if (!(target.exclude ?? []).includes(platformKey)) {
+          failures.push(
+            `${label}丢失版本级 exclude.${platformKey}：${freshEntry.service} ${freshEntry.version}`,
+          );
+        }
+      }
+    }
+  }
+};
+if (BASE_URL && publishedEntries.size > 0) checkFreshEntryMeta('已发布索引', publishedEntries);
+if (localEntries.size > 0) checkFreshEntryMeta('本地 index.json', localEntries);
 
 if (fresh.length === 0) {
   // publish job 只在有 tar.gz 时才会调用 verify；assets 下没有任何 index.json 说明产物与索引不一致
@@ -219,7 +287,6 @@ async function checkRelocation(target, artifact, service) {
       }
       return out;
     };
-    const libDir = join(dir, 'lib');
     const files = walk(dir);
     if (service === 'php') {
       const runtimePrefix = '$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)';
@@ -264,6 +331,52 @@ async function checkRelocation(target, artifact, service) {
         !existsSync(join(dir, 'lib64/php/extensions'))
       ) {
         return 'PHP 产物缺少本地扩展目录 lib/php/extensions';
+      }
+    }
+    if (service === 'ruby') {
+      const buildPrefixPattern = /\/\.work\/[^/\s"]+\/prefix/;
+      const rbconfigs = files.filter(
+        ({ file, symlink }) => !symlink && basename(file) === 'rbconfig.rb',
+      );
+      if (rbconfigs.length === 0) return 'Ruby 产物缺少 rbconfig.rb';
+      for (const { file } of rbconfigs) {
+        let text = '';
+        try {
+          text = readFileSync(file, 'utf8');
+        } catch {
+          return `Ruby rbconfig 无法读取：${file.slice(dir.length + 1)}`;
+        }
+        // load-relative 构建的 rbconfig 以 TOPDIR（相对 rbconfig 所在目录）推导 prefix；
+        // rbconfig 内保留字面 prefix 属正常生成内容，不能按“残留构建路径”误报。
+        // 关键判据是 LIBRUBY_RELATIVE = yes（TOPDIR/prefix 两行是所有 ruby rbconfig 的固定格式，无法区分）。
+        if (
+          !/CONFIG\["LIBRUBY_RELATIVE"\]\s*=\s*"yes"/.test(text) ||
+          !/TOPDIR\s*=\s*File\.dirname\(__FILE__\)/.test(text) ||
+          !/CONFIG\["prefix"\]\s*=\s*\(TOPDIR\s*\|\|/.test(text)
+        ) {
+          return 'Ruby rbconfig.rb 未启用 load-relative（缺少 CONFIG["LIBRUBY_RELATIVE"]="yes" 或 TOPDIR prefix 推导）';
+        }
+      }
+      const binDir = join(dir, 'bin');
+      for (const { file, symlink } of files) {
+        if (symlink || !file.startsWith(`${binDir}${sep}`)) continue;
+        let text;
+        try {
+          const meta = statSync(file);
+          if (!meta.isFile() || meta.size > 2 * 1024 * 1024) continue;
+          text = readFileSync(file, 'utf8');
+        } catch {
+          continue;
+        }
+        const firstLine = text.split(/\r?\n/, 1)[0] ?? '';
+        if (!firstLine.startsWith('#!')) continue;
+        const relPath = file.slice(dir.length + 1);
+        if (buildPrefixPattern.test(firstLine)) {
+          return `Ruby bin 脚本 shebang 残留构建机前缀：${relPath}`;
+        }
+        if (/ruby/i.test(firstLine) && firstLine.trim() !== '#!/usr/bin/env ruby') {
+          return `Ruby bin 脚本 shebang 未重定位为 #!/usr/bin/env ruby：${relPath}`;
+        }
       }
     }
     const isDarwin = artifact.os === 'macos';

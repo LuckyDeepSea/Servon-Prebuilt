@@ -10,6 +10,7 @@
  */
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { INDEX_PUBLIC_KEY } from './common.mjs';
 
 const [input = 'index.json', output = 'index.json.sig'] = process.argv.slice(2);
 const encoded = process.env.PREBUILT_INDEX_SIGNING_KEY?.trim();
@@ -36,6 +37,12 @@ const privateKey = createPrivateKey({
 const data = readFileSync(input);
 const signature = sign(null, data, privateKey);
 const publicKey = createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).subarray(-32);
+if (publicKey.toString('base64') !== INDEX_PUBLIC_KEY) {
+  console.error(
+    `PREBUILT_INDEX_SIGNING_KEY 派生公钥与官方 INDEX_PUBLIC_KEY 不一致：${publicKey.toString('base64')} != ${INDEX_PUBLIC_KEY}`,
+  );
+  process.exit(1);
+}
 if (!verify(null, data, createPublicKey(privateKey), signature)) {
   console.error('签名自检失败');
   process.exit(1);
