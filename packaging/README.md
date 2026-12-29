@@ -26,14 +26,20 @@ git commit -am "chore: 同步清单快照"
 ## 产物
 
 ```
-dist/
+# 单个构建 job 写入自己的 <out>/（默认 packaging/dist/）
+packaging/dist/
   redis-8.12.2-macos-x86_64.tar.gz      # 解压即用，bin/ 布局与清单 bin 角色一致
-  index.json                             # Servon 版本索引格式（官方预置源默认消费）
-  index.json.sig                         # index.json 原始字节的 Ed25519 签名（base64）
+  index.json                             # 该 job 的版本索引（artifact 上传）
+# 发布阶段（仓库根目录，publish action 与手动补发共用）
+index.json                               # merge-index.mjs 输出（默认 ./index.json）
+index.json.sig                           # sign-index.mjs 输出（默认 ./index.json.sig，可用参数改路径）
 ```
 
+`sign-index.mjs [index.json] [index.json.sig]` 的输入 / 输出版本路径按当前工作目录解析，缺省即仓库根的
+`index.json` 与 `index.json.sig`（不是 `dist/` 下）；`build.mjs` 只写各 job 的 `dist/index.json`，不生成签名。
+
 索引里的每个产物都带 `sha256` 与 `skip_build: true`，Servon 会按免编译安装并校验；
-`validateIndexData` 还会校验 URL 控制字符/authority（仅允许 https，回环地址允许 http，拒绝 authority 中的 `@` / `\\`）、版本 `exclude` 平台键（仅 `<os>-<arch>` 白名单）、版本 vars 键值（与主仓库 `is_safe_template_var` 同规则）、`sources` 标记、布尔字段类型、`min_glibc` / `min_macos` 与 `notes`/`release_date` 类型，
+`validateIndexData` 还会校验 URL 控制字符/authority（仅允许 https，回环地址允许 http，拒绝 authority 中的 `@` / `\\`）、版本 `exclude` 平台键（仅 `<os>-<arch>` 白名单）、版本 vars 键值（与主仓库 `is_safe_template_var` 同规则）、`sources` 标记、布尔字段类型、`min_glibc` / `min_macos` 数字点分段格式与 `notes`/`release_date` 类型，
 确保发布前 `verify.mjs` 通过的索引能被应用侧 `validate_remote` 接受。
 
 ## 用法
@@ -45,6 +51,11 @@ npm install
 # 自动检测各服务最新版本并生成构建矩阵（CI 的 plan 阶段就是跑这个）
 node plan.mjs --per-line 1
 node plan.mjs --services redis,php --min-versions "php=7.0" --per-line 1
+node plan.mjs --index ../dist/index.json --plan-out ./plan.json   # 指定已有产物索引与规划输出路径
+
+# 纯函数自测（不联网，内置测试向量）
+node selftest.mjs
+node plan.mjs --self-test
 
 # 只看计划，不执行
 node build.mjs --service redis --version 8.12.2 --os darwin --arch arm64 --dry-run
@@ -59,7 +70,8 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | 参数 | 说明 |
 | --- | --- |
 | `--service` / `--version` | 必填：服务 id 与版本号 |
-| `--os` / `--arch` | `darwin` / `linux`（也接受平台键 `macos`；Windows 不构建，`win32` / `windows` 直接拒绝），`arm64` / `x64` |
+| `--os` / `--arch` | `darwin` / `linux`（也接受平台键 `macos`；Windows 不构建，`win32` / `windows` 直接拒绝），`arm64` / `x64`（也接受 `aarch64` / `x86_64`）；`--arch` 与宿主架构不一致时默认报错，交叉构建需显式传 `--allow-cross-arch` |
+| `--allow-cross-arch` | 显式允许 `--arch` 与 `process.arch` 不一致的交叉构建（默认拒绝，避免产物混入异架构） |
 | `--plan <文件>` | plan 产出的 JSON（提供模板变量与源码校验和），CI 必传 |
 | `--manifests <目录>` | 清单快照目录（默认 `packaging/manifests`） |
 | `--out <目录>` | 产物目录（默认 `packaging/dist`） |
@@ -67,17 +79,18 @@ node build.mjs --service redis --version 8.12.2 --os darwin --arch x64 \
 | `--var k=v` | 追加/覆盖模板变量 |
 | `--dry-run` | 跳过下载、解压、构建、可重定位、打包与写索引（不建目录），只打印计划与构建命令；**仍会校验参数 / 模板变量，并执行构建工具预检、overrides 解析和依赖库头文件探测**（缺工具、缺头文件或 brew 公式未安装时同样报错） |
 
-- **元数据**：`merge-index.mjs` 对同版本条目合并 `vars` / `bin` / `exclude` 并保留/更新 `sha256` / `release_date` / `notes` / `sources`（本轮提供的 `sha256` / `release_date` / `notes` 覆盖历史值，未提供则沿用历史值）；合并后再次执行 `validateIndexData` 后才写盘。
-- **索引元数据写入**：`build.mjs` 产出的版本条目同时写入规划得到的 `vars`、源码 `sha256` 与平台 `exclude`（`planEntry` 优先，内置清单版本字段兜底），让应用侧对「仅存在于预编译索引」的新版本仍可展开平台模板 / 源码编译回退，并跳过 verify_platforms / 清单排除的平台；`plan.mjs` 对源码构建服务的 `[latest]` 采用已实现字段白名单（未支持的 `strip_prefix` / `github_strip_prefix` / `include` / `limit` / `max_lines` / `max_age_years` 等字段直接失败而不是静默忽略）；`build.mjs` 写索引前调用 `validateIndexData` 提前拦截非法条目。
+- **元数据**：`merge-index.mjs` 对同版本条目合并 `vars` / `bin` 并保留/更新 `sha256` / `release_date` / `notes` / `sources`（本轮提供的 `sha256` / `release_date` / `notes` 覆盖历史值，未提供则沿用历史值）；`exclude` 以本轮条目整体替换历史值（不再并集历史排除键，平台恢复后不会继续被隐藏）；合并后再次执行 `validateIndexData` 后才写盘。
+- **索引元数据写入**：`build.mjs` 产出的版本条目同时写入规划得到的 `vars`、源码 `sha256` 与平台 `exclude`（`planEntry` 优先，内置清单版本字段兜底；与本地旧 `index.json` 合并时同样直接采用本轮 `exclude`，不保留旧排除键），让应用侧对「仅存在于预编译索引」的新版本仍可展开平台模板 / 源码编译回退，并跳过 verify_platforms / 清单排除的平台；`plan.mjs` 对源码构建服务的 `[latest]` 采用已实现字段白名单（未支持的 `strip_prefix` / `github_strip_prefix` / `include` / `limit` / `max_lines` / `max_age_years` 等字段直接失败而不是静默忽略）；`build.mjs` 写索引前调用 `validateIndexData` 提前拦截非法条目。
+- **索引校验口径**：`common.mjs::validateIndexData` 与主仓 `util.rs` 对齐——`min_glibc` / `min_macos` 为数字点分段、忽略首尾空白、长度上限 32；`sha256`（版本级与产物级）校验前 trim；URL trim 后校验，明文 `http://` 仅允许回环地址（`localhost` 不区分大小写、`127.0.0.0/8`、完整 IPv6 回环 `::1` 及展开形式）；内置向量见 `packaging/selftest.mjs`。
 - **自动发现的探活**：`plan.mjs` 支持 `[latest].verify_url`（对排序后的最新 30 个条目做 Range 探活，且在按发行线选择之前执行——某条线最新补丁 404 时可回退到上一补丁；仅 404 / 410 丢弃，其它 4xx（WAF / 限流 / 方法限制）、网络 / 5xx 保留）与 `verify_platforms`（逐平台探活，不存在平台写入 `exclude`，矩阵与已构建跳过判断均排除该平台）；两处探活均使用有限并发 8 路，逐平台探活按服务设置 `MAX_PLATFORM_PROBES = 120` 总预算（与主仓发现口径一致，预算耗尽后的平台不排除）；`vars_url` + `vars_pattern` 按版本补充平台变量（如 PHP Windows `vs`，不覆盖已有 vars）；内置清单中版本级 `vars` / `sha256` / `exclude` 优先于发现模板。
 - **macOS 部署目标**：构建统一注入 `MACOSX_DEPLOYMENT_TARGET`（默认 `11.0`，可由环境覆盖），产物索引记录 `min_macos`（从 Mach-O `LC_BUILD_VERSION` / `LC_VERSION_MIN_MACOSX` 取最高值，回退部署目标）；`verify.mjs` 校验每个 Mach-O 的 `minos` 不高于索引声明的 `min_macos`。该环境变量是 clang / ld 的标准部署目标入口（不设置会默认指向 runner 的较新 SDK，`min_macos` 也失去 11.0 基线意义）。PHP < 7.4 的旧 libtool 只识别 `10.*` 部署目标，清单在 configure 前自动把 Darwin 分支扩展到 `10.* | 1[1-9].* | [2-9][0-9].*`，避免共享扩展链接缺少 `-undefined dynamic_lookup`；其余源码构建服务无此旧 libtool 限制（nginx / redis 非 autotools，memcached 无 libtool，ruby 固定使用 `-undefined dynamic_lookup`，apache 使用现代 APR libtool，postgresql macOS 使用官方预编译包）。
-- **构建依赖**：`build.requires_libs` 支持 `?if:<cond>:<header>` 版本条件（如 nginx `< 1.25.1` 的 HTTP/2 模块需要 `nghttp2/nghttp2.h`）；条件按与主仓库 `services/generic.rs` 相同的版本比较语义求值，`build.mjs` / `deps.mjs` 均使用该约定。
+- **构建依赖**：`build.requires_libs` 支持 `?if:<cond>:<header>` 版本条件（如 nginx `< 1.25.1` 的 HTTP/2 模块需要 `nghttp2/nghttp2.h`）；条件按与主仓库 `services/generic.rs` 相同的版本比较语义求值，`build.mjs` / `deps.mjs` 均使用该约定。`common.mjs::BREW_FORMULA` 与主仓 `services/generic.rs::BREW_FORMULAS` 是同一份手工同步映射（两仓无自动比对，当前已核对一致），改一处必须同步另一处。
 - **归档安全**：源码归档与发布后校验归档在解压前先列出条目并校验路径（拒绝绝对路径、`.`/`..` 路径段、反斜杠、盘符与控制字符；文件名内部连续点如 `n_number_-1.0..json` 允许），并校验 tar 符号链接 / 硬链接目标不越出归档根；源码解压后额外校验符号链接不指向源码根之外；归并源码顶层目录时原样保留相对符号链接（`verbatimSymlinks`），不解析成指向原内层目录的绝对路径。
 
 ## 自动检测最新版本（`plan.mjs`）
 
 读取各清单的 `[latest]` 自动发现配置，直接向官方来源要版本号：
-GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认 100、范围 1–100，最多 2 页），无结果时兜底 Tags（最多 8 页 / 800 个标签，与应用侧 `discover.rs` 一致）；
+GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认 100、范围 1–100，最多 2 页），显式 `github_pattern` / `pattern` 时同时匹配 release assets 名称（`tag_name` 与各 `assets[].name` 按行拼接，与 `discover.rs` 一致；版本按首次出现去重），无结果时兜底 Tags（最多 8 页 / 800 个标签，与应用侧 `discover.rs` 一致）；
 `[latest].json_items`（PHP 为 `source`）会遍历条目下的文件记录并按文件名正则选中的记录（如 `.tar.gz`）配对 sha256；`json_skip_flag`（PHP 为 `museum`）会跳过对应布尔字段为 true 的 JSON 归档条目，未声明的 JSON 源不受影响。
 `[latest].checksum_url`（仅 `json`，模板支持 `{version}` 与版本 vars）用于补齐 GitHub `merge` 等来源缺少 `sha256` 的版本：PHP 按 `https://www.php.net/releases/index.php?json&version={version}` 逐版本查询，兼容单版本根对象（`source` 直接在根下）与版本号索引响应，先按单条目解析再回落主索引遍历，并复用 `json_items` / `json_field` / `json_sha256` 抽取（占位符展开与 `build.mjs` 共用 `common.mjs::expandVars`）；查询失败或响应缺少匹配 sha 直接失败；平台模板引用 `{version_sha}` 时，任何候选缺校验和都会让规划直接失败（预构建规划比应用侧 `discover.rs` 更严格：应用侧发现期查询失败只告警并按平台变量缺失排除该平台，规划阶段直接失败以避免产出缺校验和产物）。
 
@@ -87,7 +100,7 @@ GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认
 | `json`（JSON 接口 + 正则） | go / java / php（php.net releases） |
 | `github`（Releases，兜底 tags） | caddy / etcd / meilisearch / memcached / mysql / python |
 
-> 清单目录为空、`--services` 为空 / 只含空白逗号项、或选中范围内没有任何可构建源码服务时，`plan.mjs` 直接以退出码 1 失败（不再静默输出 `empty=true` 让 workflow 绿色跳过）。
+> 清单目录为空、`--services` 为空 / 只含空白逗号项、或选中范围内没有任何可构建源码服务时，`plan.mjs` 直接以退出码 1 失败（不再静默输出 `empty=true` 让 workflow 绿色跳过）。部分服务发现失败时记录失败服务及原因：显式 `--services` / `--force-build` 涉及失败服务，或全部服务均未发现任何版本时以退出码 1 失败，避免上游故障被静默当成「没有新版本」。
 
 `plan.mjs` 默认按各服务内置的**单一最低发行线**（可用 `--min-versions` 按 `service=版本` 仅覆盖指定服务，版本按该服务实际 `releaseLine` 归一）过滤，再自动按清单 `[latest].eol_api`（endoflife.date）拆成维护中 / EOL 两条分支
 （全局最新始终视为维护中；`include_eol=false` / `--exclude-eol` 可只保留维护中版本；维护中版本到期转 EOL 时无需调整下限表）：
@@ -143,7 +156,7 @@ GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认
 模板用 `version_ge(version, 'x.y')` 裁剪旧版指令；站点 HTTP/2 / HTTP/3 / PHP 能力按绑定的 Web 服务器版本与
 已安装二进制编译选项（Nginx `-V`）判定，旧版不支持的设置会隐藏并由后端拒绝保存。
 
-规划时会跳过**已产出全平台包**的版本（读 `dist/index.json`），避免重复构建。
+规划时会跳过**已产出全平台包**的版本：读取已有产物索引（默认 `packaging/dist/index.json`，可用 `plan.mjs --index <文件>` 指定，相对当前目录解析；文件不存在时告警并按「无已构建版本」处理），避免重复构建。
 
 ## 清单能力（与 Servon 端一致）
 
@@ -181,14 +194,19 @@ GitHub 源先查 Releases（按清单 `[latest].github_per_page` 分页，默认
 
 ```bash
 gh run download <RUN_ID> -p 'prebuilt-*' -D assets   # 每个 artifact 一个目录
-gh release download prebuilt -p index.json -D existing   # 首次发布才加 --allow-missing-existing
-node packaging/merge-index.mjs                        # 与 workflow 同一份合并逻辑（缺历史索引默认失败）
+# 已有 Release 时先拉取历史索引；首次发布（尚无 Release）跳过此步
+gh release download prebuilt -p index.json -D existing
+# 与 workflow 同一份合并逻辑（缺历史索引默认失败；首次发布须显式加 --allow-missing-existing）
+node packaging/merge-index.mjs
+# 首次发布改为：node packaging/merge-index.mjs --allow-missing-existing
 gh release upload prebuilt assets/*/*.tar.gz --clobber
 PREBUILT_INDEX_SIGNING_KEY='<32 字节 seed base64>' node packaging/sign-index.mjs index.json index.json.sig
 gh release upload prebuilt index.json index.json.sig --clobber
 ```
 
-`sign-index.mjs` 在写签名前断言派生的 Ed25519 公钥必须等于 `common.mjs::INDEX_PUBLIC_KEY`（与 Actions secret 配置不一致时立即失败，避免上传客户端无法验证的索引）；`verify.mjs` 死变量已清理。
+`merge-index.mjs` 默认读取 `./existing/index.json` 与 `./assets/*/index.json` 并写出 `./index.json`；
+首次发布（`existing/index.json` 不存在）**必须**给 `merge-index.mjs` 传 `--allow-missing-existing`（`publish` action 仅在检测到首次发布 `.first-release` 时自动追加该参数，其它情况拉取失败直接报错）。
+`sign-index.mjs` 在写签名前断言派生的 Ed25519 公钥必须等于 `common.mjs::INDEX_PUBLIC_KEY`（与 Actions secret 配置不一致时立即失败，避免上传客户端无法验证的索引）。
 
 ## 发布后校验（`verify.mjs`）
 
@@ -212,6 +230,9 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
      （`/usr/lib/`、`/System/`、`/Library/Apple/`）；绝对依赖一律失败；`LC_RPATH` 只允许 `@loader_path`，
      且解析后必须在包根内并指向存在的目录；已知 Mach-O magic 但头部损坏 / 截断导致解析失败时直接判失败
      （不会当成非二进制静默跳过）。
+   - 架构核对：macOS 每个 Mach-O（含 fat 各 slice）的 `cputype` 必须与索引声明的 `artifact.arch`
+     一致（`x86_64` / `aarch64`），Linux 每个 ELF 的 `e_machine` 必须匹配对应架构
+     （`x86_64` = 62、`aarch64` = 183），不一致直接失败。
    - 归档中的符号链接不得指向绝对路径；其相对目标解析后必须仍在解压根目录内且目标存在（悬空 / 越界链接判失败）。
 
 任何一项不过，publish job 失败（产物已上传，但会收到失败通知）。`verify.mjs` 只校验本轮新上传 / 覆盖的已规划产物（fresh）与已发布索引的结构 / 签名 / 一致性；已发布索引中其它历史资产的 URL 可达性不在每次发布校验范围内。
@@ -223,7 +244,7 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 
 构建完成后依次做三件事，任何异常都会在日志里喊出来：
 
-1. **冒烟检查**：缺少清单声明的任何 bin 角色直接抛错（不打包 / 不写索引）；bin 存在时对每个 bin 角色跑 `--version` / `-v` / `-V`，都没有输出才只告警；
+1. **冒烟检查**：缺少清单声明的任何 bin 角色直接抛错（不打包 / 不写索引）；bin 存在时对每个 bin 角色依次尝试 `--version` / `-v` / `-V`，任一次启动失败、非零退出或无输出都只告警（不中断构建）；
 2. **重定位自检**：macOS 校验 `@rpath/` 指向的库都在 `lib/`；Linux **不设** `LD_LIBRARY_PATH` 直接跑 `ldd`，
    只认各对象自己的 rpath——这样 rpath 算错也会暴露；
    Linux 依赖收集阶段（尚未改写 rpath 时）会临时把 EOL 旧 OpenSSL/PCRE 的 `lib/` 放进 `LD_LIBRARY_PATH`，
@@ -330,7 +351,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 4. **可重定位**（关键，也是最容易出错的一步）：
    - 用一个**队列**处理依赖闭包：从前缀里的可执行文件 / 库起步，复制进 `lib/` 的库**同样入队**，
      继续处理它自己的依赖（否则 `libssl → libcrypto` 这类传递依赖既不会打包也不会改写）；
-   - 解析 `@rpath/…` / `@loader_path/…` / `@executable_path/…`：`@loader_path` 同时看当前目录与原始来源目录——库被搬进 `lib/` 后 `@loader_path` 已指向 `lib/`，而它的兄弟库仍在 Homebrew 原目录里（如 `libicui18n → @loader_path/libicuuc.79.dylib`）；`@executable_path` 统一按包内 `bin/` 解析（与 `verify.mjs` 一致）；`@rpath` 按该二进制的 `LC_RPATH` 逐个尝试并同时看当前目录与原始来源目录；
+   - 解析 `@rpath/…` / `@loader_path/…` / `@executable_path/…`：三者都同时看当前目录与原始来源目录——库被搬进 `lib/` 后 `@loader_path` 已指向 `lib/`，而它的兄弟库仍在 Homebrew 原目录里（如 `libicui18n → @loader_path/libicuuc.79.dylib`）；`@executable_path` 同时检查包内 `bin/` 与由被检对象原始来源目录（`origin`）推导出的原始 `bin/` 目录（如 `<Cellar>/<formula>/<ver>/bin`）；`@rpath` 按该二进制的 `LC_RPATH` 逐个尝试并同时看当前目录与原始来源目录；`verify.mjs` 在最终包布局内按包内 `bin/` 解析 `@executable_path`；
    - 复制前先 `realpathSync` 解链：`ldd` / `otool` 报的路径常是符号链接，直接 `cpSync` 会把链接原样带走
      （指向构建机绝对路径，用户机器上不存在）。不要用 `cpSync` 的 `dereference: true`——Node 26 上它对
      符号链接会抛 `ERR_FS_EISDIR`；
@@ -351,6 +372,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 6. **写索引**：每个构建 job 写自己的 `dist/index.json`，随产物一起上传为 artifact；
 7. **发布**（`.github/actions/publish`，发布 job 与「补发产物」workflow 共用）：
    拉取已发布索引 → `merge-index.mjs` 合并（同服务同版本的同平台产物会被替换，其余平台保留；
+   `exclude` 以本轮条目整体替换历史值，不残留本轮未声明的旧排除键；
    `status` 只在非 `stable` 时覆盖，避免把历史 `latest` 降级）
    → `sign-index.mjs` 用 Actions secret `PREBUILT_INDEX_SIGNING_KEY`（32 字节 Ed25519 seed 的
    base64）给 `index.json` 原始字节签名生成 `index.json.sig`（base64 裸 64 字节签名）
@@ -359,7 +381,7 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
 
    **历史索引结构不合法时 `merge-index.mjs` 直接抛错**（`services` 缺失、为数组、某服务的版本列表
    不是数组）：早期实现会把它当成空索引继续合并，等于一次性抹掉已发布产物（不可逆）。
-   本轮产物目录中含有 `.tar.gz` / `.zip` 却缺少 `index.json`、本轮索引结构异常，或产物缺少合法的
+   本轮产物目录中含有 `.tar.gz` / `.tar.xz` / `.zip` 却缺少 `index.json`、本轮索引结构异常，或产物缺少合法的
    `os` / `arch` / `url` / `sha256` 字段时同样直接抛错。
    `publish` action 在拉取阶段也区分「首次发布」与「Release 存在但 index.json 拉取失败」——
    后者直接失败，不会退化成首次发布。
@@ -421,17 +443,6 @@ publish            合并索引 → 上传 Release → 端到端校验（.github
 ## 已验证
 
 - ✅ macOS x86_64 本机实跑：redis 8.12.2 → 产物 1.9 MB，脱离构建目录可独立运行（`redis-server --version` 正常），已 ad-hoc 签名；
-- ⚠️ CI run `50509042533`（`2aa148e`）新进度复核：
-  - `EOL php 5.6.40 · macos-arm64/x64` 均在 `ext/fileinfo/libmagic/funcs.c:440` 报 `file_replace()` 缺返回类型（Clang 16+ 禁止隐式 int）；已补 `protected int`（同 PHP 7.4，审计 #19）；
-  - `EOL php 7.4.33 · macos-x64` 链接通过但 `make` 生成 `ext/phar/phar.php` 时 `sapi/cli/php` 段错误（Error 139）；Xcode 16 Clang 在 Mach-O 下把 `Zend/zend_string.c` 的 ELF 风格 `.LL` 局部汇编标签当非本地并合并，已改 GNU 数字本地标签 + `uintptr_t delta`（同 PHP 8.1+ / MacPorts #70987，审计 #20）；
-  - 其余已完成 job 成功；run 仍在进行，需用最新提交重新触发复验后续 macOS PHP 构建。
-- ⚠️ CI run `50359442031`（`44e6a90`）全量复核（216 job：202 success / 8 failure / 6 cancelled）：
-  - 真代码失败：PHP 5.6 macOS x64/arm64 的 `ext/dom/dom_iterators.c` `xmlHashScanner` 回调缺 `const xmlChar *`（已按 `LIBXML_VERSION >= 20908` 与 PHP 7.4 对齐）；PHP 7.4 macOS x64/arm64 链接缺 `res_9_*`（已在后续提交 `8dcef77` 注入 `LIBS=-lresolv`）；
-  - 网络失败：`php 8.2.37 · macos-x64` 与 `EOL nginx 1.23.4 · macos-x64` 下载 plan artifact `Failed to ListArtifacts: ENOTFOUND`，`EOL nginx 1.27.5 · macos-arm64` 构建/打包成功但上传 artifact `ENOTFOUND`；已给所有 artifact 上传/下载加 3 次重试包装（本提交）；
-  - 另有 `php 8.5.14 · macos-x64` 失败但日志 blob 不可用、步骤信息为空（无法归因，按基础设施处理）；6 个 macOS arm64 job cancelled（runner 未接单）；
-  - 其余 202 job 全部成功（含 Apache 2.4.72/EOL Linux、PHP 8.1/8.4/8.6、nginx/redis/ruby 多数平台）。复验结果以 GitHub Actions 为准（审计 #16）。
-- ⚠️ CI run `50351732948`（`42a1b26`）复核：Apache EOL Linux 四版本全部成功；PHP 5.6 Linux 的 `ext/libxml/libxml.c` 因 `ZEND_ATTRIBUTE_UNUSED` 在 PHP 5 未定义而编译失败，已改为直接去掉该属性（libxml2 2.9 SDK / 2.15.4 头文件本地语法编译通过，审计 #13；复验结果以 GitHub Actions 为准）。
-- ⚠️ CI run `50336962616`（`00bb1e3`）失败修复（审计 #12）：Apache 2.3 PCRE 兼容与 `PROGRAM_LDADD` 链接顺序、macOS Apache 用 `?if:macos` 传 `--with-z=/usr` 避免 Xcode SDK 旧 APR stub 抢先链接、PHP 5.6 ARM64 `zend_multiply.h` 约束 / external libgd XPM 查询 / bundled sljit 声明 / libxml2 2.12+ 适配；本地已验证补丁步骤与 Apache 2.2.34/2.3.8 构建链接；复验状态以 GitHub Actions 为准，完整历史见应用仓库 `docs/audit/history.md`；
 - ✅ `verify.mjs` 用真实产物验证过：sha256 一致、bin 角色齐全、失败时正确报错；
 - ✅ Homebrew 缓存已收敛为稳定前缀 + 公式状态指纹 key、条件保存（`actions/cache/restore` + `actions/cache/save`）：本地验证 `brew list --versions` 排序哈希稳定、命中同 key 跳过保存、旧 key/无缓存/状态变化才保存；`yaml` 解析与 action 内嵌 shell `bash -n` 通过。
 

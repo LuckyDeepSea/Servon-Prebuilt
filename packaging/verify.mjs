@@ -25,9 +25,15 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import {
+  BUILD_PREFIX_RE,
+  ELF_MACHINES,
+  MACHO_CPU_TYPES,
+  PHP_PHAR_SCRIPTS,
+  PHP_RUNTIME_PREFIX,
   compareVersionRequirement,
   isCoreSystemLib,
   isMacosSystemLib,
+  isSha256Hex,
   parseMachO,
   tokenHasHostBuildPath,
   validateArchiveEntries,
@@ -55,7 +61,7 @@ const failures = [];
 const notes = [];
 /** `${service}\0${version}\0${os}\0${arch}` → 已发布索引里的 artifact */
 const publishedArtifacts = new Map();
-/** `${service}\0${version}` → 已发布索引里的版本级元数据（vars / sha256） */
+/** `${service}\0${version}` → 已发布索引里的版本级元数据（vars / sha256 / exclude） */
 const publishedEntries = new Map();
 
 // ---------- 1) 索引可匿名访问 ----------
@@ -230,6 +236,15 @@ const checkFreshEntryMeta = (label, map) => {
         }
       }
     }
+    // exclude 以本轮为准替换历史值：发布索引不能残留本轮未声明的旧排除键（平台恢复后应重新可见）
+    const declaredExcludes = new Set(first.exclude ?? []);
+    for (const platformKey of target.exclude ?? []) {
+      if (!declaredExcludes.has(platformKey)) {
+        failures.push(
+          `${label}残留本轮未声明的旧 exclude.${platformKey}：${first.service} ${first.version}`,
+        );
+      }
+    }
   }
 };
 if (BASE_URL && publishedEntries.size > 0) checkFreshEntryMeta('已发布索引', publishedEntries);
@@ -289,15 +304,13 @@ async function checkRelocation(target, artifact, service) {
     };
     const files = walk(dir);
     if (service === 'php') {
-      const runtimePrefix = '$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)';
-      const buildPrefixPattern = /\/\.work\/[^/\s"]+\/prefix/;
       const configPath = join(dir, 'bin/php-config');
       if (!existsSync(configPath)) return 'PHP 产物缺少 bin/php-config';
       const configText = readFileSync(configPath, 'utf8');
-      if (!configText.includes(`prefix="${runtimePrefix}"`)) {
+      if (!configText.includes(`prefix="${PHP_RUNTIME_PREFIX}"`)) {
         return 'bin/php-config 前缀未改为按脚本位置推导（预编译包无法重定位）';
       }
-      if (buildPrefixPattern.test(configText)) {
+      if (BUILD_PREFIX_RE.test(configText)) {
         return 'bin/php-config 残留构建机前缀路径';
       }
       const configOptionLine = configText
@@ -311,14 +324,14 @@ async function checkRelocation(target, artifact, service) {
       const phpizePath = join(dir, 'bin/phpize');
       if (existsSync(phpizePath)) {
         const phpizeText = readFileSync(phpizePath, 'utf8');
-        if (!phpizeText.includes(`prefix="${runtimePrefix}"`)) {
+        if (!phpizeText.includes(`prefix="${PHP_RUNTIME_PREFIX}"`)) {
           return 'bin/phpize 前缀未改为按脚本位置推导（预编译包无法重定位）';
         }
-        if (buildPrefixPattern.test(phpizeText)) {
+        if (BUILD_PREFIX_RE.test(phpizeText)) {
           return 'bin/phpize 残留构建机前缀路径';
         }
       }
-      for (const name of ['phar', 'phar.phar']) {
+      for (const name of PHP_PHAR_SCRIPTS) {
         const pharPath = join(dir, 'bin', name);
         if (!existsSync(pharPath) || lstatSync(pharPath).isSymbolicLink()) continue;
         const firstLine = readFileSync(pharPath).subarray(0, 256).toString('utf8').split(/\r?\n/, 1)[0];
@@ -334,7 +347,6 @@ async function checkRelocation(target, artifact, service) {
       }
     }
     if (service === 'ruby') {
-      const buildPrefixPattern = /\/\.work\/[^/\s"]+\/prefix/;
       const rbconfigs = files.filter(
         ({ file, symlink }) => !symlink && basename(file) === 'rbconfig.rb',
       );
@@ -371,7 +383,7 @@ async function checkRelocation(target, artifact, service) {
         const firstLine = text.split(/\r?\n/, 1)[0] ?? '';
         if (!firstLine.startsWith('#!')) continue;
         const relPath = file.slice(dir.length + 1);
-        if (buildPrefixPattern.test(firstLine)) {
+        if (BUILD_PREFIX_RE.test(firstLine)) {
           return `Ruby bin 脚本 shebang 残留构建机前缀：${relPath}`;
         }
         if (/ruby/i.test(firstLine) && firstLine.trim() !== '#!/usr/bin/env ruby') {
@@ -423,6 +435,17 @@ async function checkRelocation(target, artifact, service) {
           }
           continue; // 非 Mach-O（脚本 / 数据文件）
         }
+        const expectedCpu = MACHO_CPU_TYPES[artifact.arch];
+        const actualCpus =
+          macho.cputypes ?? (macho.cputype !== undefined ? [macho.cputype] : []);
+        if (
+          expectedCpu !== undefined &&
+          (actualCpus.length === 0 || actualCpus.some((cpu) => cpu !== expectedCpu))
+        ) {
+          return `${rel} Mach-O 架构不匹配：cputype=${actualCpus
+            .map((cpu) => `0x${cpu.toString(16)}`)
+            .join(',')}，期望 ${artifact.arch}（0x${expectedCpu.toString(16)}）`;
+        }
         const rpathDirs = [];
         if (macho.minos && artifact.min_macos && compareVersionRequirement(macho.minos, artifact.min_macos) > 0) {
           return `${rel} 最低 macOS 版本 ${macho.minos} 高于索引声明 ${artifact.min_macos}`;
@@ -471,12 +494,22 @@ async function checkRelocation(target, artifact, service) {
         // 不能 catch 后当作「非 ELF」跳过整段依赖 / rpath 检查
         let header;
         try {
-          header = readFileSync(file).subarray(0, 4);
+          header = readFileSync(file).subarray(0, 20);
         } catch (error) {
           return `${rel} 无法读取：${String(error.message).split('\n')[0]}`;
         }
         if (header.length < 4 || header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) {
           continue; // 非 ELF（文档 / 脚本等）
+        }
+        if (header.length < 20) return `${rel} ELF 头部截断，无法核对架构`;
+        if (header[5] !== 1 && header[5] !== 2) {
+          return `${rel} ELF 数据编码非法：${header[5]}`;
+        }
+        const eMachine =
+          header[5] === 1 ? header.readUInt16LE(18) : header.readUInt16BE(18);
+        const expectedMachine = ELF_MACHINES[artifact.arch];
+        if (expectedMachine !== undefined && eMachine !== expectedMachine) {
+          return `${rel} ELF 架构不匹配：e_machine=${eMachine}，期望 ${artifact.arch}（${expectedMachine}）`;
         }
         let dynamic;
         try {
@@ -541,13 +574,13 @@ const checkOne = async ({ service, version, artifact }) => {
   }
 
   const sha = createHash('sha256').update(readFileSync(target)).digest('hex');
-  if (typeof artifact.sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(artifact.sha256)) {
+  if (!isSha256Hex(artifact.sha256)) {
     failures.push(`${label}：索引缺少合法的 64 位 sha256`);
     return;
   }
-  if (sha.toLowerCase() !== artifact.sha256.toLowerCase()) {
+  if (sha.toLowerCase() !== artifact.sha256.trim().toLowerCase()) {
     failures.push(
-      `${label}：sha256 不一致（索引 ${artifact.sha256.slice(0, 12)}… / 实际 ${sha.slice(0, 12)}…）`,
+      `${label}：sha256 不一致（索引 ${artifact.sha256.trim().slice(0, 12)}… / 实际 ${sha.slice(0, 12)}…）`,
     );
     return;
   }

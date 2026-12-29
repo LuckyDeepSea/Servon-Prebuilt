@@ -10,7 +10,7 @@
  */
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { INDEX_PUBLIC_KEY } from './common.mjs';
+import { ED25519_PKCS8_DER_PREFIX, INDEX_PUBLIC_KEY } from './common.mjs';
 
 const [input = 'index.json', output = 'index.json.sig'] = process.argv.slice(2);
 const encoded = process.env.PREBUILT_INDEX_SIGNING_KEY?.trim();
@@ -30,7 +30,7 @@ if (seed.length !== 32) {
 }
 
 const privateKey = createPrivateKey({
-  key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]),
+  key: Buffer.concat([ED25519_PKCS8_DER_PREFIX, seed]),
   format: 'der',
   type: 'pkcs8',
 });

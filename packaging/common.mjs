@@ -18,8 +18,39 @@ export const PLATFORM_KEYS = Object.freeze([
 ]);
 export const PLATFORM_KEY_SET = new Set(PLATFORM_KEYS);
 
+/** 发布产物归档扩展名（构建统一输出 .tar.gz；索引合并识别上传目录时也需识别 .tar.xz / .zip）。 */
+export const ARCHIVE_EXTENSIONS = Object.freeze(['.tar.gz', '.tar.xz', '.zip']);
+export const isArchiveFileName = (name) =>
+  typeof name === 'string' && ARCHIVE_EXTENSIONS.some((ext) => name.endsWith(ext));
+
+/**
+ * GitHub Release 的匹配文本：与主仓 `manifest/discover.rs` 一致，有显式 pattern 时把
+ * tag_name 与全部 asset 名称按行拼接（assets 名称也可命中版本正则）；无 pattern 时只看 tag。
+ */
+export const githubReleaseHaystack = (tagName, assets, includeAssets) => {
+  const names = [String(tagName ?? '')];
+  if (includeAssets) {
+    for (const asset of assets ?? []) {
+      const name = typeof asset === 'string' ? asset : asset?.name;
+      if (typeof name === 'string') names.push(name);
+    }
+  }
+  return names.join('\n');
+};
+
+/**
+ * 合并索引时的 bin 角色表：按优先级从低到高为 服务模板 → 平台模板 → 版本条目
+ * （后者覆盖前者，与 Servon 端 `ServiceManifest::merged_bin` 一致）。
+ */
+export const resolveBinRoles = (manifest, platform, entry) => ({
+  ...(manifest?.bin ?? {}),
+  ...(platform?.bin ?? {}),
+  ...(entry?.bin ?? {}),
+});
+
 /** 头文件首段 / 工具名 → Homebrew 公式名（很多库 keg-only 且带版本后缀）。 */
 export const BREW_FORMULA = {
+  // 与主仓 `services/generic.rs::BREW_FORMULAS` 手工同步（两仓无自动比对），改一处必须同步另一处。
   // 默认用 openssl@3（LTS，EOL 2030-04）：所有服务、所有版本都兼容。
   // OpenSSL 4 只支持到 2027-11，且 PHP < 8.4 / Ruby 尚未适配；
   // 清单可用 `build.brew_formula_rules` 按版本区间覆盖。
@@ -247,8 +278,17 @@ const expandSingleQuotedPrefix = (line) => {
   return `${match[1]}="${escaped}"`;
 };
 
+/** PHP 工具脚本（php-config / phpize）按脚本位置推导运行时前缀的 shell 表达式。 */
+export const PHP_RUNTIME_PREFIX = '$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)';
+
+/** PHP 需要重定位 shebang 的 phar 脚本（非符号链接）列表。 */
+export const PHP_PHAR_SCRIPTS = Object.freeze(['phar', 'phar.phar']);
+
+/** 构建机工作目录前缀（`.../.work/<job>/prefix`）残留检测：PHP / Ruby 自检共用。 */
+export const BUILD_PREFIX_RE = /\/\.work\/[^/\s"]+\/prefix/;
+
 /** 重定位 `php-config`：前缀按脚本位置推导，清理构建机 ldflags/configure_options 路径。 */
-export const rewritePhpConfigScript = (before, prefix, runtimePrefix) => {
+export const rewritePhpConfigScript = (before, prefix, runtimePrefix = PHP_RUNTIME_PREFIX) => {
   const configPrefixLine = `prefix="${prefix}"`;
   if (!before.includes(configPrefixLine)) {
     throw new Error('php-config 未找到预期的构建前缀定义，无法重定位');
@@ -277,7 +317,7 @@ export const rewritePhpConfigScript = (before, prefix, runtimePrefix) => {
 };
 
 /** 重定位 `phpize`：前缀按脚本位置推导，重写 phpize_replace_prefix 的 sed 调用并安全转义。 */
-export const rewritePhpizeScript = (before, prefix, runtimePrefix) => {
+export const rewritePhpizeScript = (before, prefix, runtimePrefix = PHP_RUNTIME_PREFIX) => {
   const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const prefixAssign = new RegExp(`^prefix=(['"])${escapeRegex(prefix)}\\1\\s*$`, 'm');
   if (!prefixAssign.test(before)) {
@@ -548,6 +588,16 @@ const LC_RPATH = 0x8000001c;
 const LC_VERSION_MIN_MACOSX = 0x24;
 const LC_BUILD_VERSION = 0x32;
 
+/** 索引 artifact.arch → Mach-O cputype / ELF e_machine（用于发布校验核对架构）。 */
+export const MACHO_CPU_TYPES = Object.freeze({
+  x86_64: 0x01000007, // CPU_TYPE_X86_64
+  aarch64: 0x0100000c, // CPU_TYPE_ARM64
+});
+export const ELF_MACHINES = Object.freeze({
+  x86_64: 62, // EM_X86_64
+  aarch64: 183, // EM_AARCH64
+});
+
 function readCString(buf, start, end) {
   if (start < 0 || start >= buf.length) return null;
   const limit = Math.min(end, buf.length);
@@ -589,6 +639,7 @@ export function parseMachO(buf) {
   const deps = new Set();
   const rpaths = new Set();
   const minosSet = new Set();
+  const cputypes = new Set();
   let found = false;
   for (const slice of slices) {
     if (slice.length < 4) return null;
@@ -610,6 +661,8 @@ export function parseMachO(buf) {
     const headerSize = is64 ? 32 : 28;
     if (slice.length < headerSize) return null;
     const u32 = (o) => (le ? slice.readUInt32LE(o) : slice.readUInt32BE(o));
+    // 校验包内 Mach-O 架构与 artifact.arch 一致（避免异架构文件被打进同平台包）
+    cputypes.add(u32(4));
     const ncmds = u32(16);
     if (ncmds > 100_000) return null;
     let off = headerSize;
@@ -649,7 +702,14 @@ export function parseMachO(buf) {
     }
     return 0;
   }).pop();
-  return { deps: [...deps], rpaths: [...rpaths], ...(minos ? { minos } : {}) };
+  const cpuList = [...cputypes];
+  return {
+    deps: [...deps],
+    rpaths: [...rpaths],
+    cputype: cpuList[0],
+    cputypes: cpuList,
+    ...(minos ? { minos } : {}),
+  };
 }
 
 
@@ -754,28 +814,117 @@ export function isSafeTemplateVar(key, value) {
   return /^[A-Za-z0-9._\-+/:@~]+$/.test(value);
 }
 
-/** http(s) URL：拒绝控制字符（含 C1）、authority 空白 / 空 host / 模板前缀。 */
+/** 64 位十六进制 SHA-256（忽略首尾空白，与主仓 `util::is_sha256_hex` 一致）。 */
+export function isSha256Hex(value) {
+  return typeof value === 'string' && /^[0-9a-fA-F]{64}$/.test(value.trim());
+}
+
+/** 平台最低版本要求（如 glibc `2.39` / macOS `11.0`）：数字点分段、trim、长度上限 32（与主仓 `util::is_version_requirement` 一致）。 */
+export function isVersionRequirement(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed.length <= 32 &&
+    trimmed.split('.').every((part) => /^\d+$/.test(part))
+  );
+}
+
+const isLoopbackIpv4 = (host) => {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  if (parts.some((part) => !/^\d{1,3}$/.test(part))) return false;
+  const octets = parts.map(Number);
+  return octets.every((value) => value <= 255) && octets[0] === 127;
+};
+
+const isLoopbackIpv6 = (host) => {
+  if (!/^[0-9A-Fa-f:]+$/.test(host) || !host.includes(':')) return false;
+  const doubleColon = host.indexOf('::');
+  if (doubleColon !== -1 && host.indexOf('::', doubleColon + 2) !== -1) return false;
+  const chunks = (text) => (text ? text.split(':') : []);
+  const left = chunks(doubleColon === -1 ? host : host.slice(0, doubleColon));
+  const right = doubleColon === -1 ? [] : chunks(host.slice(doubleColon + 2));
+  if (doubleColon === -1) {
+    if (left.length !== 8) return false;
+  } else if (left.length + right.length >= 8) {
+    return false;
+  }
+  if (![...left, ...right].every((part) => /^[0-9A-Fa-f]{1,4}$/.test(part))) return false;
+  const zeros = doubleColon === -1 ? 0 : 8 - left.length - right.length;
+  const groups = doubleColon === -1 ? left : [...left, ...Array(zeros).fill('0'), ...right];
+  return (
+    groups.length === 8 &&
+    groups.slice(0, 7).every((part) => Number.parseInt(part, 16) === 0) &&
+    Number.parseInt(groups[7], 16) === 1
+  );
+};
+
+/** 判断 http / https URL 是否指向本机回环（localhost 不区分大小写、127.0.0.0/8、完整 IPv6 回环 ::1）。 */
+export function isLoopbackUrl(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const match = trimmed.match(/^https?:\/\/(.*)$/);
+  if (!match) return false;
+  const authority = match[1].split(/[/?#]/, 1)[0] ?? '';
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+  let host;
+  if (hostPort.startsWith('[')) {
+    const end = hostPort.indexOf(']');
+    host = end >= 1 ? hostPort.slice(1, end) : hostPort.slice(1);
+  } else {
+    const colon = hostPort.indexOf(':');
+    host = colon >= 0 ? hostPort.slice(0, colon) : hostPort;
+  }
+  if (host.toLowerCase() === 'localhost') return true;
+  return isLoopbackIpv4(host) || isLoopbackIpv6(host);
+}
+
+/**
+ * http(s) URL：拒绝控制字符（含 C1）、authority 空白 / 空 host / 模板前缀与非回环明文 http；
+ * 与主仓 `util::validate_download_url` / `validate_http_url` / `is_loopback_url` 口径一致。
+ */
 export function isSafeHttpUrl(value) {
   if (typeof value !== 'string') return false;
-  if (!/^https?:\/\//.test(value)) return false;
-  if (/^http:\/\//.test(value)) {
-    const local = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[/?#]|$)/.test(value);
-    if (!local) return false;
-  }
-  if ([...value].some((ch) => {
+  const trimmed = value.trim();
+  if (!/^https?:\/\//.test(trimmed)) return false;
+  if (/^http:\/\//.test(trimmed) && !isLoopbackUrl(trimmed)) return false;
+  if ([...trimmed].some((ch) => {
     const code = ch.codePointAt(0);
     return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
   })) return false;
-  const rest = value.replace(/^https?:\/\//, '');
+  const rest = trimmed.replace(/^https?:\/\//, '');
   const authorityEnd = rest.search(/[/?#]/);
   const authority = authorityEnd < 0 ? rest : rest.slice(0, authorityEnd);
-  return (
-    authority.length > 0 &&
-    !authority.startsWith('{') &&
-    !authority.includes('@') &&
-    !authority.includes('\\') &&
-    !/\s/.test(authority)
-  );
+  if (
+    !authority ||
+    authority.startsWith('{') ||
+    authority.includes('@') ||
+    authority.includes('\\') ||
+    /\s/.test(authority)
+  ) {
+    return false;
+  }
+  // 严格 authority：与主仓 util::parse_authority 一致（主机名 / IPv4 / 方括号 IPv6 + 1–65535 端口）
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
+    if (end < 2) return false;
+    const host = authority.slice(1, end);
+    if (!/^[0-9A-Fa-f:]+$/.test(host) || !host.includes(':')) return false;
+    const port = authority.slice(end + 1);
+    if (port) {
+      const match = port.match(/^:(\d{1,5})$/);
+      if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535) return false;
+    }
+    return true;
+  }
+  const hostPort = authority.match(/^([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?::(\d{1,5}))?$/);
+  if (!hostPort) return false;
+  if (hostPort[2] !== undefined) {
+    const port = Number(hostPort[2]);
+    if (port < 1 || port > 65535) return false;
+  }
+  return hostPort[1].length <= 253;
 }
 
 /**
@@ -813,7 +962,7 @@ export function validateIndexData(data, label = '索引') {
         throw new Error(`${label} 中 ${service} 版本重复：${entry.version}`);
       }
       seenVersions.add(entry.version);
-      if (entry.sha256 !== undefined && entry.sha256 !== null && !/^[a-fA-F0-9]{64}$/.test(entry.sha256)) {
+      if (entry.sha256 !== undefined && entry.sha256 !== null && !isSha256Hex(entry.sha256)) {
         throw new Error(`${label} 中 ${service} ${entry.version} 的 sha256 非法`);
       }
       if (entry.bin !== undefined) {
@@ -881,8 +1030,7 @@ export function validateIndexData(data, label = '索引') {
           ['x86_64', 'aarch64'].includes(artifact.arch) &&
           typeof artifact.url === 'string' &&
           isSafeHttpUrl(artifact.url) &&
-          typeof artifact.sha256 === 'string' &&
-          /^[a-fA-F0-9]{64}$/.test(artifact.sha256) &&
+          isSha256Hex(artifact.sha256) &&
           (artifact.checksum_url === undefined ||
             artifact.checksum_url === null ||
             isSafeHttpUrl(artifact.checksum_url));
@@ -897,10 +1045,10 @@ export function validateIndexData(data, label = '索引') {
         if (artifact.unpinned !== undefined && typeof artifact.unpinned !== 'boolean') {
           throw new Error(`${label} 中 ${service} ${entry.version} 的 unpinned 必须是布尔值`);
         }
-        if (artifact.min_glibc !== undefined && artifact.min_glibc !== null && (typeof artifact.min_glibc !== 'string' || !/^\d+\.\d+(?:\.\d+)?$/.test(artifact.min_glibc))) {
+        if (artifact.min_glibc !== undefined && artifact.min_glibc !== null && !isVersionRequirement(artifact.min_glibc)) {
           throw new Error(`${label} 中 ${service} ${entry.version} 的 min_glibc 非法：${artifact.min_glibc}`);
         }
-        if (artifact.min_macos !== undefined && artifact.min_macos !== null && (typeof artifact.min_macos !== 'string' || !/^\d+\.\d+(?:\.\d+)?$/.test(artifact.min_macos))) {
+        if (artifact.min_macos !== undefined && artifact.min_macos !== null && !isVersionRequirement(artifact.min_macos)) {
           throw new Error(`${label} 中 ${service} ${entry.version} 的 min_macos 非法：${artifact.min_macos}`);
         }
         if (artifact.archive !== undefined && artifact.archive !== null && !['tar.gz', 'tar.xz', 'zip', 'none'].includes(artifact.archive)) {
@@ -937,11 +1085,15 @@ export function validateIndexData(data, label = '索引') {
 /** 索引签名默认公钥（应用默认源预置同一把 Ed25519 公钥）。 */
 export const INDEX_PUBLIC_KEY = 'DQUYN/YTAIQbBsndmoVg5OsykpgGfv6DeomumEl0cGU=';
 
+/** Ed25519 DER 前缀：PKCS#8 私钥（32 字节 seed 前）/ SPKI 公钥（32 字节公钥前）。 */
+export const ED25519_PKCS8_DER_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+export const ED25519_SPKI_DER_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
 /** 校验 `index.json` 原始字节的 Ed25519 裸签名（base64 64 字节）。 */
 export function verifyIndexSignature(indexBytes, signatureBase64, publicKeyBase64 = INDEX_PUBLIC_KEY) {
   const rawKey = Buffer.from(String(publicKeyBase64).trim(), 'base64');
   if (rawKey.length !== 32) return false;
-  const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), rawKey]);
+  const spki = Buffer.concat([ED25519_SPKI_DER_PREFIX, rawKey]);
   const key = createPublicKey({ key: spki, format: 'der', type: 'spki' });
   const signature = Buffer.from(String(signatureBase64).trim(), 'base64');
   if (signature.length !== 64) return false;

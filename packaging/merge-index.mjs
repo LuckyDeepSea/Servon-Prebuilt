@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseArgs, validateIndexData } from './common.mjs';
+import { isArchiveFileName, parseArgs, validateIndexData } from './common.mjs';
 
 const args = parseArgs();
 const assetsDir = args.assets ?? 'assets';
@@ -49,7 +49,7 @@ if (existsSync(assetsDir)) {
       const dirPath = join(assetsDir, dir);
       const hasArchive = existsSync(dirPath) &&
         statSync(dirPath).isDirectory() &&
-        readdirSync(dirPath).some((name) => name.endsWith('.tar.gz') || name.endsWith('.zip'));
+        readdirSync(dirPath).some(isArchiveFileName);
       if (hasArchive) {
         throw new Error(`产物目录缺少 index.json：${dirPath}（构建 job 未写出索引）`);
       }
@@ -75,7 +75,8 @@ if (existsSync(assetsDir)) {
           ...(hit.artifacts ?? []).filter((artifact) => !keys.has(`${artifact.os}-${artifact.arch}`)),
           ...incoming,
         ];
-        // 同版本元数据：保留历史值，但用本轮非空字段覆盖 / 合并（vars、bin、exclude、sources 等）
+        // 同版本元数据：保留历史值，但用本轮非空字段覆盖 / 合并（vars、bin、sources 等）；
+        // exclude 例外：以本轮条目整体替换，不能并集历史排除键
         for (const field of ['sha256', 'release_date', 'notes']) {
           if (entry[field] !== undefined) hit[field] = entry[field];
         }
@@ -83,7 +84,8 @@ if (existsSync(assetsDir)) {
         if (entry.vars !== undefined) hit.vars = { ...(hit.vars ?? {}), ...entry.vars };
         if (entry.bin !== undefined) hit.bin = { ...(hit.bin ?? {}), ...entry.bin };
         if (entry.exclude !== undefined) {
-          hit.exclude = [...new Set([...(hit.exclude ?? []), ...entry.exclude])];
+          // 同版本 exclude 以本轮条目为准整体替换：平台恢复后不能保留历史排除键。
+          hit.exclude = [...new Set(entry.exclude)];
         }
         // 只在非默认状态时覆盖：本轮新版本一律写 `stable`，
         // 无条件覆盖会把历史 `latest` 降级成 `stable`

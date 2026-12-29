@@ -39,6 +39,8 @@ import { basename, delimiter, dirname, join, relative, resolve } from 'node:path
 import { parse as parseToml } from 'smol-toml';
 import {
   BREW_FORMULA,
+  PHP_PHAR_SCRIPTS,
+  PHP_RUNTIME_PREFIX,
   ROOT,
   compareVersions,
   conditionalValue,
@@ -49,6 +51,7 @@ import {
   parseArgs,
   parseMachO,
   placeholderNames,
+  resolveBinRoles,
   resolveBrewFormula,
   resolveManifestDir,
   rewritePhpConfigScript,
@@ -82,7 +85,7 @@ if (!dryRun && !baseUrl) {
 }
 
 if (!service || !version) {
-  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux] [--arch arm64|x64] [--out dist] [--base-url https://...] [--dry-run]');
+  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux] [--arch arm64|x64] [--allow-cross-arch] [--out dist] [--base-url https://...] [--dry-run]');
   process.exit(1);
 }
 // CLI 参数会拼进工作目录 / 产物文件名 / URL：拒绝越界与奇怪字符
@@ -100,6 +103,18 @@ if (!['darwin', 'linux', 'win32', 'macos', 'windows'].includes(os)) {
 }
 if (!['arm64', 'x64', 'aarch64', 'x86_64'].includes(arch)) {
   console.error(`非法 --arch：${arch}`);
+  process.exit(1);
+}
+const normalizeArch = (value) =>
+  ({ arm64: 'aarch64', aarch64: 'aarch64', x64: 'x86_64', x86_64: 'x86_64' })[value] ?? null;
+const ARCH = normalizeArch(arch);
+const hostArch = normalizeArch(process.arch);
+// 预编译包默认在目标架构 runner 上原生构建；交叉构建必须显式标记，避免产物混入异架构
+if (ARCH !== hostArch && !args['allow-cross-arch']) {
+  console.error(
+    `--arch ${arch}（${ARCH}）与宿主架构 ${process.arch}（${hostArch}）不一致；` +
+      '如确有交叉构建工具链请显式传 --allow-cross-arch',
+  );
   process.exit(1);
 }
 
@@ -124,8 +139,7 @@ if (MACOS_DEPLOYMENT_TARGET) {
 const PLATFORM = {
   darwin: { os: 'macos', archive: 'tar.gz' },
   linux: { os: 'linux', archive: 'tar.gz' },
-}[osFamily] ?? { os, archive: 'tar.gz' };
-const ARCH = arch === 'arm64' ? 'aarch64' : arch === 'x64' ? 'x86_64' : arch;
+}[osFamily];
 const platformKey = `${PLATFORM.os}-${ARCH}`;
 
 // ---------------------------------------------------------------- 工具
@@ -228,7 +242,6 @@ function parseChecksumFile(text, fileName) {
 
 const sha256File = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
-/** 判断两个路径是否指向同一个文件（软链也算），避免把前缀内已有的库再复制一份。 */
 /**
  * 确保文件属主可写：`cpSync` 会保留源文件的权限位，而系统目录下的库常是只读的
  * （0444 / 0555），`patchelf` / `install_name_tool` 写它就会报 "Permission denied"。
@@ -238,6 +251,7 @@ const ensureWritable = (file) => {
   if ((mode & 0o200) === 0) chmodSync(file, mode | 0o200);
 };
 
+/** 判断两个路径是否指向同一个文件（软链也算），避免把前缀内已有的库再复制一份。 */
 const sameFile = (a, b) => {
   try {
     return realpathSync(a) === realpathSync(b);
@@ -290,6 +304,24 @@ const expandArgs = (args, vars) =>
   args.flatMap((arg) => {
     const value = conditionalValue(arg, vars);
     return value === null ? [] : [expand(value, vars)];
+  });
+
+/**
+ * 解析 overrides.json 的 `add` 参数：先按 `?if:<cond>:<arg>` 裁剪，再把
+ * `brew:<公式>` 解析成 `brew --prefix`，最后与清单参数一致展开模板占位符。
+ */
+const resolveOverrideAddArgs = (templates, vars) =>
+  (templates ?? []).flatMap((template) => {
+    const value = conditionalValue(template, vars);
+    if (value === null) return [];
+    const withBrew = value.replace(/brew:([\w@.-]+)/g, (_, formula) => {
+      const probe = spawnSync('brew', ['--prefix', formula], { encoding: 'utf8' });
+      if (probe.status !== 0 || !probe.stdout.trim()) {
+        throw new Error(`overrides.json 要求 Homebrew 包 ${formula}，但本机未安装（brew install ${formula}）`);
+      }
+      return probe.stdout.trim();
+    });
+    return [expand(withBrew, vars)];
   });
 
 /**
@@ -448,20 +480,6 @@ const overridesPath = join(ROOT, 'packaging/overrides.json');
 const overrides = existsSync(overridesPath) ? JSON.parse(readFileSync(overridesPath, 'utf8')) : {};
 const platformOverride = overrides[service]?.[platformKey] ?? {};
 const removeArgs = new Set(platformOverride.remove ?? []);
-
-// 追加参数；`brew:<公式>` 会在构建时解析成 `brew --prefix <公式>`（keg-only 库需要显式前缀）
-const addArgs = (platformOverride.add ?? []).map((arg) =>
-  arg.replace(/brew:([\w@.-]+)/g, (_, formula) => {
-    const probe = spawnSync('brew', ['--prefix', formula], { encoding: 'utf8' });
-    if (probe.status !== 0 || !probe.stdout.trim()) {
-      throw new Error(`overrides.json 要求 Homebrew 包 ${formula}，但本机未安装（brew install ${formula}）`);
-    }
-    return probe.stdout.trim();
-  }),
-);
-if (addArgs.length > 0) {
-  console.log(`  覆盖：追加 ${addArgs.join(' ')}（${platformOverride._原因 ?? '平台需要'}）`);
-}
 if (removeArgs.size > 0) {
   console.log(`  覆盖：移除 ${[...removeArgs].join(' ')}（${platformOverride._原因 ?? '平台限制'}）`);
 }
@@ -786,6 +804,11 @@ for (const [key, value] of ruleVars) {
   const current = buildVars[key] ?? '';
   buildVars[key] = current ? `${current} ${value}` : value;
 }
+// 追加参数（overrides.json）：`brew:<公式>` 解析成 `brew --prefix <公式>`，并展开模板占位符
+const addArgs = resolveOverrideAddArgs(platformOverride.add, buildVars);
+if (addArgs.length > 0) {
+  console.log(`  覆盖：追加 ${addArgs.join(' ')}（${platformOverride._原因 ?? '平台需要'}）`);
+}
 // Homebrew 的 apr-util 常链接 OpenSSL 3/4，apu-config 会把其 -L 路径带进 LDFLAGS，
 // 使 EOL Apache 误链新库（缺 SSLeay_version/ENGINE_* 等旧符号）；EOL 构建时包一层
 // 过滤 openssl 路径，只保留 platform_ldflags 前置的 legacy OpenSSL 路径。
@@ -1013,7 +1036,6 @@ if (!dryRun && service === 'ruby') {
 // 本地扩展目录；二进制内置的 ini 路径 / extension_dir 由 Servon 通过 `-c` 与 php.ini 的
 // 受管 `extension_dir` 覆盖。
 if (!dryRun && service === 'php') {
-  const runtimePrefix = '$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)';
   // 只改写脚本；链接目标由后续重定位逻辑处理
   const rewriteShebang = (file) => {
     if (!existsSync(file) || lstatSync(file).isSymbolicLink()) return;
@@ -1036,19 +1058,19 @@ if (!dryRun && service === 'php') {
   const configAfter = rewritePhpConfigScript(
     readFileSync(phpConfig, 'utf8'),
     prefix,
-    runtimePrefix,
+    PHP_RUNTIME_PREFIX,
   );
   writeFileSync(phpConfig, configAfter);
   chmodSync(phpConfig, 0o755);
 
   const phpize = join(prefix, 'bin/phpize');
   if (existsSync(phpize)) {
-    const after = rewritePhpizeScript(readFileSync(phpize, 'utf8'), prefix, runtimePrefix);
+    const after = rewritePhpizeScript(readFileSync(phpize, 'utf8'), prefix, PHP_RUNTIME_PREFIX);
     writeFileSync(phpize, after);
     chmodSync(phpize, 0o755);
   }
 
-  for (const name of ['phar', 'phar.phar']) {
+  for (const name of PHP_PHAR_SCRIPTS) {
     rewriteShebang(join(prefix, 'bin', name));
   }
 
@@ -1077,7 +1099,11 @@ if (!dryRun && service === 'php') {
     if (
       probeExt.status !== 0 ||
       !probeExtDir ||
-      !(probeExtDir === realProbe || probeExtDir.startsWith(`${realProbe}/`)) ||
+      !(
+        probeExtDir === probePrefix ||
+        probeExtDir.startsWith(`${realProbe}/`) ||
+        probeExtDir.startsWith(`${probePrefix}/`)
+      ) ||
       !existsSync(probeExtDir)
     ) {
       throw new Error(`php-config 改名自检失败：--extension-dir=${probeExtDir || '(空)'}`);
@@ -1112,7 +1138,7 @@ if (!dryRun && service === 'php') {
         throw new Error(`phpize 改名自检失败：${detail || `退出码 ${phpizeProbe.status}`}`);
       }
     }
-    for (const name of ['phar', 'phar.phar']) {
+    for (const name of PHP_PHAR_SCRIPTS) {
       const file = join(probePrefix, 'bin', name);
       if (!existsSync(file) || lstatSync(file).isSymbolicLink()) continue;
       const firstLine = readFileSync(file, 'utf8').split(/\r?\n/, 1)[0];
@@ -1238,10 +1264,33 @@ if (!dryRun) {
 
   /**
    * 把依赖解析成构建机上的真实文件：
-   * 绝对路径直接用；`@rpath/…` / `@loader_path/…` 按该二进制的 LC_RPATH 逐个尝试
-   * （`@loader_path` 相对二进制所在目录展开）。解析不到就是真缺，必须失败而不是静默跳过。
+   * 绝对路径直接用；`@rpath/…` / `@loader_path/…` / `@executable_path/…` 按当前目录与原始来源目录
+   * 逐个尝试（`@loader_path` 相对二进制所在目录；`@executable_path` 同时看包内 bin/ 与
+   * 原始来源库所在包根的 bin/）。解析不到就是真缺，必须失败而不是静默跳过。
    */
   const execDir = join(prefix, 'bin');
+  const execDirsFor = (bin) => {
+    const dirs = [execDir];
+    const origin = origins.get(bin);
+    if (origin) {
+      // 原始来源库若在 <root>/lib（Homebrew Cellar / 哨兵前缀布局），主程序目录是其同级 <root>/bin
+      let current = dirname(origin);
+      while (current !== dirname(current)) {
+        const base = basename(current);
+        if (base === 'lib' || base === 'lib64') {
+          const candidate = join(dirname(current), 'bin');
+          if (existsSync(candidate) && !dirs.includes(candidate)) dirs.push(candidate);
+          break;
+        }
+        if (base === 'bin') {
+          if (existsSync(current) && !dirs.includes(current)) dirs.push(current);
+          break;
+        }
+        current = dirname(current);
+      }
+    }
+    return dirs;
+  };
   const resolveDep = (bin, dep) => {
     if (dep.startsWith('/')) return existsSync(dep) ? dep : null;
     const name = basename(dep);
@@ -1249,7 +1298,7 @@ if (!dryRun) {
     const dirs = [dirname(bin)];
     const origin = origins.get(bin);
     if (origin && dirname(origin) !== dirs[0]) dirs.push(dirname(origin));
-    // `@loader_path/...` 相对当前被检文件；`@executable_path/...` 与 verify.mjs 一致按包内 bin/ 解析
+    // `@loader_path/...` 相对当前被检文件；`@executable_path/...` 同时看包内 bin/ 与原始来源 bin/
     if (dep.startsWith('@loader_path/')) {
       const rel = dep.slice('@loader_path/'.length);
       for (const dir of dirs) {
@@ -1257,8 +1306,11 @@ if (!dryRun) {
         if (existsSync(candidate)) return candidate;
       }
     } else if (dep.startsWith('@executable_path/')) {
-      const candidate = join(execDir, dep.slice('@executable_path/'.length));
-      if (existsSync(candidate)) return candidate;
+      const rel = dep.slice('@executable_path/'.length);
+      for (const dir of execDirsFor(bin)) {
+        const candidate = join(dir, rel);
+        if (existsSync(candidate)) return candidate;
+      }
     }
     const bases = [];
     for (const rp of machORpaths(bin)) {
@@ -1267,7 +1319,7 @@ if (!dryRun) {
         for (const dir of dirs) bases.push(join(dir, suffix));
       } else if (rp.startsWith('@executable_path')) {
         const suffix = rp === '@executable_path' ? '' : rp.slice('@executable_path/'.length);
-        bases.push(join(execDir, suffix));
+        for (const dir of execDirsFor(bin)) bases.push(join(dir, suffix));
       } else {
         bases.push(rp);
       }
@@ -1437,7 +1489,7 @@ if (!dryRun) {
 
 // 冒烟检查：产物能否在本机跑起来（只告警不中断——目标机器环境可能不同）
 if (!dryRun) {
-  const roles = { ...(manifest.bin ?? {}), ...(platform.bin ?? {}), ...(entry?.bin ?? {}) };
+  const roles = resolveBinRoles(manifest, platform, entry);
   // 冒烟时把实例 bin/ 前置到 PATH：Ruby 等脚本型入口应使用包内解释器而不是构建机自带工具
   const smokeEnv = {
     ...process.env,
@@ -1505,15 +1557,10 @@ if (Object.keys(planVars).length > 0) {
 }
 const planSha = planEntry?.sha256 ?? entry?.sha256;
 if (planSha) target.sha256 = planSha;
-// 平台排除结果（verify_platforms / 清单 exclude）必须写进索引，否则应用侧会回落到清单平台模板（可能是死链）
-const planExclude = [
-  ...new Set([
-    ...(target.exclude ?? []),
-    ...(entry?.exclude ?? []),
-    ...(planEntry?.exclude ?? []),
-  ]),
-];
-if (planExclude.length > 0) target.exclude = planExclude;
+// 平台排除结果（verify_platforms / 清单 exclude）必须写进索引，否则应用侧会回落到清单平台模板（可能是死链）；
+// 以本轮规划/清单为准整体替换本地旧 index 的 exclude，避免平台恢复后仍被历史排除键隐藏。
+const planExclude = [...new Set(planEntry ? (planEntry.exclude ?? []) : (entry?.exclude ?? []))];
+target.exclude = planExclude;
 // Linux 产物记录构建机的 glibc：Servon 端会在安装前比对，本机更低时直接拒绝
 let minGlibc;
 if (osFamily === 'linux' && !dryRun) {
@@ -1549,7 +1596,7 @@ target.artifacts.push({
   ...(minGlibc ? { min_glibc: minGlibc } : {}),
   ...(minMacos ? { min_macos: minMacos } : {}),
   // 平台模板的 bin 角色覆盖优先（与 Servon 端解析一致）
-  bin: { ...(manifest.bin ?? {}), ...(platform.bin ?? {}), ...(entry?.bin ?? {}) },
+  bin: resolveBinRoles(manifest, platform, entry),
 });
 if (!dryRun) {
   // 写盘前先按与主仓一致的索引规则校验，避免非法 vars/sha256 产物上传后到 publish 阶段才失败

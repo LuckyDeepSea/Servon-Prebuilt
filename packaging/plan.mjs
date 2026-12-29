@@ -18,6 +18,7 @@ import {
   compareVersions,
   compareVersionsDesc,
   expandVars,
+  githubReleaseHaystack,
   hasUnresolvedPlaceholders,
   isSafeHttpUrl,
   parseArgs,
@@ -38,10 +39,6 @@ const positiveIntArg = (raw, fallback, name) => {
   return Number(raw.trim());
 };
 const NUMERIC_VERSION_RE = /^\d+(?:\.\d+)*$/;
-if (args.lines !== undefined || args['min-versions-eol'] !== undefined) {
-  console.error('  --lines / --min-versions-eol 已移除，请改用单一 --min-versions（维护中/EOL 自动拆分）');
-  process.exit(1);
-}
 const perLine = positiveIntArg(args['per-line'], 1, 'per-line');
 // 各源码构建服务的默认最低构建发行线（单一下限，维护中 / EOL 仍由 eol_api 自动区分）：
 // - 低于该发行线的版本不再构建；维护中版本随时变成 EOL 也无需调整本表；
@@ -307,9 +304,21 @@ const discoverListing = async (spec) => {
   return extractEntries(spec, html, toJsRegex(spec.pattern, 'g'));
 };
 
+const takeGithubRelease = (found, spec, pattern, release, includeAssets) => {
+  mergeEntries(
+    found,
+    extractEntries(
+      spec,
+      githubReleaseHaystack(release?.tag_name, release?.assets, includeAssets),
+      pattern,
+    ),
+  );
+};
+
 /**
  * GitHub Releases / tags：按正则匹配 tag（兼容 `github_repo` 与 `repo`）。
- * 与应用侧 `manifest/discover.rs` 一致：Releases 最多 2 页（每页 100），
+ * 与应用侧 `manifest/discover.rs` 一致：显式 pattern 时同时匹配 release assets 名称
+ * （tag + assets 按行拼接），Releases 最多 2 页（每页 100），
  * 无 Releases 结果时兜底 Tags 最多 8 页（800 个标签，覆盖到老发行线）。
  */
 const discoverGithub = async (spec) => {
@@ -318,6 +327,8 @@ const discoverGithub = async (spec) => {
   const pattern = raw ? toJsRegex(raw, 'g') : /(?:^|v)(?<version>\d+(?:\.\d+)*)$/;
   const found = new Map();
   const take = (name) => mergeEntries(found, extractEntries(spec, String(name ?? ''), pattern));
+  const takeRelease = (release) =>
+    takeGithubRelease(found, spec, pattern, release, Boolean(raw));
   let releasesError = null;
 
   const releasesPerPage = Math.min(100, Math.max(1, Number(spec.github_per_page) || 100));
@@ -334,7 +345,7 @@ const discoverGithub = async (spec) => {
       break;
     }
     if (!Array.isArray(releases) || releases.length === 0) break;
-    for (const release of releases) take(release.tag_name);
+    for (const release of releases) takeRelease(release);
   }
   if (releasesError) {
     console.error(`  ⚠ ${repo} releases 不可用（${releasesError.message}），尝试 tags`);
@@ -361,6 +372,32 @@ const discoverGithub = async (spec) => {
   }
   return [...found.values()];
 };
+
+// 简单内联自测（不联网）：验证 release assets 拼接匹配与去重口径
+if (args['self-test']) {
+  const spec = {};
+  const pattern = toJsRegex('pkg-(?P<version>\\d+\\.\\d+\\.\\d+)', 'g');
+  const release = {
+    tag_name: 'pkg-1.0.0',
+    assets: [
+      { name: 'pkg-1.2.3.tar.gz' },
+      { name: 'pkg-1.2.3.tar.xz' },
+      { name: 'pkg-1.2.4.tar.gz' },
+    ],
+  };
+  const found = new Map();
+  takeGithubRelease(found, spec, pattern, release, true);
+  const tagOnly = new Map();
+  takeGithubRelease(tagOnly, spec, pattern, release, false);
+  if (JSON.stringify([...found.keys()]) !== JSON.stringify(['1.0.0', '1.2.3', '1.2.4'])) {
+    throw new Error(`plan self-test 失败（assets 匹配/去重）：${[...found.keys()].join(',')}`);
+  }
+  if (JSON.stringify([...tagOnly.keys()]) !== JSON.stringify(['1.0.0'])) {
+    throw new Error(`plan self-test 失败（无 pattern 仅匹配 tag）：${[...tagOnly.keys()].join(',')}`);
+  }
+  console.log('plan self-test 通过');
+  process.exit(0);
+}
 
 /** 点路径取值（支持数组下标，如 `source.0.filename`）。 */
 const jsonPath = (value, path) =>
@@ -486,12 +523,14 @@ const enrichVars = async (spec, entries) => {
 
 const discoverVersions = async (spec) => {
   const merged = new Map();
+  const errors = [];
   let primaryOk = false;
   if (spec.kind === 'listing' && spec.url && spec.pattern) {
     try {
       mergeEntries(merged, await discoverListing(spec));
       primaryOk = true;
     } catch (error) {
+      errors.push(`listing 失败：${error.message}`);
       console.error(`  ⚠ listing 失败：${error.message}`);
     }
   } else if (spec.kind === 'json' && spec.url && spec.pattern) {
@@ -499,6 +538,7 @@ const discoverVersions = async (spec) => {
       mergeEntries(merged, await discoverJson(spec));
       primaryOk = true;
     } catch (error) {
+      errors.push(`json 失败：${error.message}`);
       console.error(`  ⚠ json 失败：${error.message}`);
     }
   }
@@ -509,11 +549,12 @@ const discoverVersions = async (spec) => {
       try {
         mergeEntries(merged, await discoverGithub(spec));
       } catch (error) {
+        errors.push(`github 失败：${error.message}`);
         console.error(`  ⚠ github 失败：${error.message}`);
       }
     }
   }
-  return [...merged.values()];
+  return { entries: [...merged.values()], errors };
 };
 
 /** endoflife.date 生命周期数据缓存：product slug -> cycles */
@@ -603,6 +644,7 @@ const matrix = [];
 const planEntries = [];
 const summary = [];
 const floorSummary = [];
+const discoveryFailures = new Map();
 
 let plannedServices = 0;
 let discoveredServices = 0;
@@ -634,9 +676,14 @@ for (const manifest of manifests.values()) {
   const cycles = manifest.latest.eol_api
     ? await loadEolCycles(manifest.latest.eol_api)
     : [];
-  const discovered = await discoverVersions(manifest.latest);
+  const { entries: discovered, errors: discoveryErrors } = await discoverVersions(manifest.latest);
   if (discovered.length === 0) {
-    console.error(`  ⚠ ${id} 未发现任何版本`);
+    if (discoveryErrors.length > 0) {
+      discoveryFailures.set(id, discoveryErrors);
+      console.error(`  ✗ ${id} 版本发现失败：${discoveryErrors.join('；')}`);
+    } else {
+      console.error(`  ⚠ ${id} 未发现任何版本`);
+    }
     continue;
   }
   const merged = new Map(discovered.map((entry) => [entry.version, entry]));
@@ -795,6 +842,20 @@ if (plannedServices === 0) {
   console.error('没有可规划的源码构建服务（请检查 --services、清单 build.steps 与 [latest] 配置；空规划不是成功）');
   process.exit(1);
 }
+// 部分服务发现失败不能静默当作「无新版本」：记录失败服务，显式 --services / --force-build
+// 涉及失败服务时直接失败，其余情况在日志中明确告警（全部失败时下方也会失败退出）。
+if (discoveryFailures.size > 0) {
+  const failedIds = [...discoveryFailures.keys()];
+  const details = failedIds.map((id) => `${id}: ${discoveryFailures.get(id).join('；')}`).join('、');
+  console.error(`版本发现失败的服务：${details}`);
+  const explicitFailed = only ? failedIds.filter((id) => only.includes(id)) : [];
+  const forcedFailed = failedIds.filter((id) => forceAll || forceBuild.has(id));
+  const mustFail = [...new Set([...explicitFailed, ...forcedFailed])];
+  if (mustFail.length > 0) {
+    console.error(`显式指定的服务版本发现失败，不能按 0 个版本静默成功：${mustFail.join('、')}`);
+    process.exit(1);
+  }
+}
 // 所有待规划服务都发现失败时不能当「没有新版本」成功结束，否则上游/限流故障会被静默吞掉
 if (plannedServices > 0 && discoveredServices === 0) {
   console.error('所有服务均未发现任何版本（上游不可用 / 限流 / 解析失败？）');
@@ -870,7 +931,7 @@ for (const item of matrix) {
   }
 }
 
-// 供 build.mjs 读取的完整规划（含 vars / sha256）
+// 供 build.mjs 读取的完整规划（含 vars / sha256 / exclude）
 const planOut = typeof args['plan-out'] === 'string' ? resolve(args['plan-out']) : join(ROOT, 'packaging/plan.json');
 mkdirSync(dirname(planOut), { recursive: true });
 writeFileSync(planOut, `${JSON.stringify(planEntries, null, 2)}\n`);
