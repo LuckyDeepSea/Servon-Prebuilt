@@ -494,7 +494,7 @@ const fillChecksums = async (spec, entries) => {
 };
 
 /**
- * 按 `latest.vars_url` + `vars_pattern` 给条目补充版本变量（如 PHP Windows `vs`），
+ * 按 `latest.vars_url` + `vars_pattern` 给条目补充版本变量（如 PHP Windows NTS 预编译包的 `vs`），
  * 不覆盖条目已有 vars；与 Servon 端 `manifest/discover.rs::enrich_vars` 语义一致。
  */
 const enrichVars = async (spec, entries) => {

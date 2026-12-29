@@ -35,7 +35,7 @@ name = "华为云镜像"
 base = "https://mirrors.huaweicloud.com/php"
 region = "cn"
 
-# macOS / Linux 官方仅提供源码包，需要本地编译；Windows 使用官方预编译包。
+# macOS / Linux 官方仅提供源码包（默认 NTS），需要本地编译；Windows 使用官方 NTS 预编译包。
 [platforms."macos-aarch64"]
 url = "{source}/php-{version}.tar.gz"
 sha256 = "{version_sha}"
@@ -56,8 +56,10 @@ url = "{source}/php-{version}.tar.gz"
 sha256 = "{version_sha}"
 strip_components = 1
 
+# Windows 官方提供 TS / NTS 两种预编译包；Servon 以 php-cgi -b 单线程 CGI/FastCGI 进程运行，
+# 固定使用 NTS 包（php-{version}-nts-Win32-vs{vs}-x64.zip），手动放入 ext/ 的扩展 DLL 也需为 NTS 版本。
 [platforms."windows-x86_64"]
-url = "https://downloads.php.net/~windows/releases/php-{version}-Win32-vs{vs}-x64.zip"
+url = "https://downloads.php.net/~windows/releases/php-{version}-nts-Win32-vs{vs}-x64.zip"
 strip_components = 0
 bin = { fpm = "php-cgi.exe", cli = "php.exe" }
 skip_build = true
@@ -598,7 +600,7 @@ port = "fpm"
 [config]
 file = "php-fpm.conf"
 extension_file = "php.ini"
-# Windows 使用 php-cgi -b，仅 php.ini 生效；php-fpm.conf 仅 macOS / Linux FPM 使用
+# Windows 使用官方 NTS 包的 php-cgi -b，仅 php.ini 生效；php-fpm.conf 仅 macOS / Linux FPM 使用
 main_file_platforms = ["macos", "linux"]
 syntax = "ini"
 validate = ["?unix:{bin:fpm}", "?unix:-t", "?unix:-y", "?unix:{config}"]
@@ -824,7 +826,7 @@ min_version = "5.3.9"
 description = "单个请求最多接受的输入变量数，大型表单 / 复杂参数建议调大"
 
 # PHP 官方 releases JSON：分支 -> source[].filename / sha256；
-# Windows 官方发行目录按版本补充预编译包的 VS 版本变量 vs（用于 windows-x86_64 平台模板）。
+# Windows 官方发行目录按版本补充 NTS 预编译包的 VS 版本变量 vs（用于 windows-x86_64 平台模板）。
 [latest]
 eol_api = "php"
 kind = "json"
@@ -840,13 +842,14 @@ checksum_url = "https://www.php.net/releases/index.php?json&version={version}"
 github_pattern = '(?m)^php-(?P<version>\d+\.\d+\.\d+)$'
 github_repo = "php/php-src"
 github_mode = "merge"
-# Windows 官方发行目录：只有仍提供预编译包的分支最新补丁才会补到 vs，其余 Windows 平台自动排除
+# Windows 官方发行目录：只匹配 NTS 预编译包（TS 包不带 -nts- 会被正则排除），
+# 只有仍提供 NTS 预编译包的分支最新补丁才会补到 vs，其余 Windows 平台自动排除
 vars_url = "https://downloads.php.net/~windows/releases/"
-vars_pattern = 'php-(?P<version>\d+\.\d+\.\d+)-Win32-vs(?P<vs>\d+)-x64\.zip'
+vars_pattern = 'php-(?P<version>\d+\.\d+\.\d+)-nts-Win32-vs(?P<vs>\d+)-x64\.zip'
 
 # ---------------------------------------------------------------- 扩展
 # kind = "bundled"：Unix 随本次构建一起编译进 PHP（configure 已启用），始终可用；
-#                    Windows 官方 PHP 中带 php_<id>.dll 的扩展按预编译 DLL 启用，无对应 DLL 的为静态内置
+#                    Windows 官方 NTS 包中带 php_<id>.dll 的扩展按预编译 DLL 启用，无对应 DLL 的为静态内置（手动放入的 DLL 也须为 NTS 版本）
 # kind = "pecl"   ：Unix 从 PECL 下载源码，用本次安装自带的 phpize / php-config 编译安装并写入受管配置块
 #                    （不依赖 PHP 默认已不再携带的 pecl 命令）；Windows 仅识别手动放入扩展目录的预编译 DLL
 
@@ -1303,7 +1306,7 @@ name = "ionCube Loader"
 kind = "manual"
 category = "安全与加载器"
 ini = "zend_extension=ioncube_loader.so"
-notes = "闭源 Zend 扩展（不在 PECL）：请从 ionCube 官网下载与当前平台 / PHP 版本匹配的 loader，重命名为 ioncube_loader.so 放入本实例 PHP 扩展目录后点击启用"
+notes = "闭源 Zend 扩展（不在 PECL）：请从 ionCube 官网下载与当前平台 / PHP 版本匹配的 loader，重命名为 ioncube_loader.so 放入本实例 PHP 扩展目录后点击启用；Windows 官方 PHP 为 NTS，手动扩展 DLL 需为 NTS 版本"
 
 # ---------------------------------------------------------------- 配套工具
 [[tools]]
