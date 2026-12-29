@@ -1570,13 +1570,9 @@ if (!target) {
   versions.push(target);
 }
 const currentIdentity = artifactIdentity({ os: PLATFORM.os, arch: ARCH, variant });
-target.artifacts = (target.artifacts ?? []).filter((item) => {
-  if (!item || typeof item !== 'object') return true;
-  if (artifactIdentity(item) === currentIdentity) return false;
-  // 新变体产物取代同平台旧的未声明 variant 遗留产物；未来多 variant 并存时保留其它变体
-  if (variant && item.os === PLATFORM.os && item.arch === ARCH && !item.variant) return false;
-  return true;
-});
+target.artifacts = (target.artifacts ?? []).filter(
+  (item) => !item || typeof item !== 'object' || artifactIdentity(item) !== currentIdentity,
+);
 // 预编译索引同时写入版本 vars 与源码校验和：主仓对「只在预编译索引、未进内置清单」的新版本
 // 仍需要 series/vs/version_sha 才能展开平台模板与源码编译回退
 const planVars = { ...(entry?.vars ?? {}), ...(planEntry?.vars ?? {}) };

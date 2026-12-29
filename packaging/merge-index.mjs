@@ -2,7 +2,7 @@
 /**
  * 合并版本索引：已发布索引（可选）+ 本轮各构建 job 的 index.json → index.json。
  *
- * 规则：同服务同版本，按平台覆盖——本轮构建的产物替换同平台旧产物，其余平台保留。
+ * 规则：同服务同版本同平台同变体覆盖——本轮构建的产物替换相同身份（含 variant）旧产物，其余平台 / 变体保留。
  *
  * 用法：
  *   node merge-index.mjs                     # 默认读 existing/index.json（可缺省）+ assets 下各子目录的 index.json
@@ -39,7 +39,7 @@ if (existsSync(existing)) {
   );
 }
 
-// 2) 再让本轮构建覆盖同服务同版本同平台
+// 2) 再让本轮构建覆盖同服务同版本同平台同变体
 let artifactCount = 0;
 if (existsSync(assetsDir)) {
   for (const dir of readdirSync(assetsDir)) {
@@ -68,17 +68,7 @@ if (existsSync(assetsDir)) {
         }
         const incoming = entry.artifacts ?? [];
         const incomingIdentities = new Set(incoming.map(artifactIdentity));
-        // 新变体产物取代同平台旧的未声明 variant 遗留产物；其它 variant 原样保留
-        const incomingVariantPlatforms = new Set(
-          incoming.filter((artifact) => artifact.variant).map((artifact) => `${artifact.os}-${artifact.arch}`),
-        );
-        const isReplaced = (artifact) => {
-          if (incomingIdentities.has(artifactIdentity(artifact))) return true;
-          return (
-            !artifact.variant &&
-            incomingVariantPlatforms.has(`${artifact.os}-${artifact.arch}`)
-          );
-        };
+        const isReplaced = (artifact) => incomingIdentities.has(artifactIdentity(artifact));
         const replaced = (hit.artifacts ?? []).filter(isReplaced).length;
         hit.artifacts = [
           ...(hit.artifacts ?? []).filter((artifact) => !isReplaced(artifact)),
