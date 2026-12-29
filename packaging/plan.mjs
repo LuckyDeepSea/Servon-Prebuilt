@@ -15,6 +15,7 @@ import { parse as parseToml } from 'smol-toml';
 import {
   PLATFORM_KEYS,
   ROOT,
+  VARIANT_RULE_HINT,
   artifactKey,
   compareVersions,
   compareVersionsDesc,
@@ -67,7 +68,7 @@ for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.to
   for (const [platformKey, platform] of Object.entries(manifest.platforms ?? {})) {
     if (platform?.variant !== undefined && !isSafeVariant(platform.variant)) {
       console.error(
-        `清单 ${file} 的平台 ${platformKey} variant 非法：${platform.variant}（须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符）`,
+        `清单 ${file} 的平台 ${platformKey} variant 非法：${platform.variant}（${VARIANT_RULE_HINT}）`,
       );
       process.exit(1);
     }

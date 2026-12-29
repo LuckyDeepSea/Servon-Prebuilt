@@ -23,6 +23,9 @@ export const ARCHIVE_EXTENSIONS = Object.freeze(['.tar.gz', '.tar.xz', '.zip']);
 export const isArchiveFileName = (name) =>
   typeof name === 'string' && ARCHIVE_EXTENSIONS.some((ext) => name.endsWith(ext));
 
+/** 构建变体 token 规则说明（与主仓 `manifest/model.rs::VARIANT_RULE_HINT` 一致）。 */
+export const VARIANT_RULE_HINT = '须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符';
+
 /** 构建变体 token（与主仓 `manifest/model.rs::is_safe_variant` 一致）：如 `nts` / 未来 `ts`。 */
 export const isSafeVariant = (value) =>
   typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
@@ -1061,7 +1064,7 @@ export function validateIndexData(data, label = '索引') {
         }
         if (artifact.variant !== undefined && artifact.variant !== null && !isSafeVariant(artifact.variant)) {
           throw new Error(
-            `${label} 中 ${service} ${entry.version} 的 artifact.variant 非法：${artifact.variant}（须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符）`,
+            `${label} 中 ${service} ${entry.version} 的 artifact.variant 非法：${artifact.variant}（${VARIANT_RULE_HINT}）`,
           );
         }
         if (artifact.skip_build !== undefined && typeof artifact.skip_build !== 'boolean') {

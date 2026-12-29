@@ -42,6 +42,7 @@ import {
   PHP_PHAR_SCRIPTS,
   PHP_RUNTIME_PREFIX,
   ROOT,
+  VARIANT_RULE_HINT,
   artifactFileName,
   artifactIdentity,
   compareVersions,
@@ -88,7 +89,7 @@ if (!dryRun && !baseUrl) {
 }
 
 if (!service || !version) {
-  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux] [--arch arm64|x64] [--variant <v>] [--allow-cross-arch] [--out dist] [--base-url https://...] [--dry-run]');
+  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux] [--arch arm64|x64] [--allow-cross-arch] [--out dist] [--base-url https://...] [--dry-run]');
   process.exit(1);
 }
 // CLI 参数会拼进工作目录 / 产物文件名 / URL：拒绝越界与奇怪字符
@@ -459,20 +460,14 @@ if (!manifest.build?.steps?.length) {
   console.error(`清单 ${service} 没有 build.steps，无需预编译（官方已提供产物）`);
   process.exit(1);
 }
-// 构建变体：命令行 --variant 优先，否则取平台模板 variant（如 PHP 的 nts）；未声明表示默认变体
+// 构建变体单一来源：清单平台模板 variant（如 PHP 的 nts）；未声明表示默认变体
 if (platform.variant !== undefined && !isSafeVariant(platform.variant)) {
   console.error(
-    `清单 ${service} 的 platform ${platformKey} variant 非法：${platform.variant}（须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符）`,
+    `清单 ${service} 的 platform ${platformKey} variant 非法：${platform.variant}（${VARIANT_RULE_HINT}）`,
   );
   process.exit(1);
 }
-if (args.variant !== undefined && !isSafeVariant(args.variant)) {
-  console.error(
-    `非法 --variant：${args.variant}（须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符）`,
-  );
-  process.exit(1);
-}
-const variant = args.variant ?? platform.variant;
+const variant = platform.variant;
 const entry = (manifest.versions ?? []).find((item) => item.version === version);
 
 // plan.mjs 传来的完整条目：发现时抓到的模板变量（如 {series}）与源码校验和。
