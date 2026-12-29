@@ -919,6 +919,15 @@ if (!dryRun && eolMode) {
 // EOL 旧 OpenSSL 的 pkg-config 必须排在系统 / Homebrew 之前：Ruby 2.5 等 ext/openssl 会先
 // pkg_config("openssl")，未选旧库时会误用 OpenSSL 3 头文件（例如缺少 RSA_SSLV23_PADDING）。
 const legacyPkgConfig = legacyOpenSsl ? join(legacyOpenSsl, 'lib/pkgconfig') : null;
+// macOS 源码构建统一预留 load command 空间：后续 install_name_tool 会删除/改写 LC_LOAD_DYLIB 与 LC_RPATH；
+// Ruby 的 debug gem 等扩展 bundle 链接时默认不带 padding，会报 "larger updated load commands do not fit"。
+const MACOS_HEADER_PAD_FLAG = '-Wl,-headerpad_max_install_names';
+const withMacosLinkerPadding = (env) => {
+  if (osFamily !== 'darwin') return env;
+  const current = env.LDFLAGS ?? '';
+  if (current.split(/\s+/).includes(MACOS_HEADER_PAD_FLAG)) return env;
+  return { ...env, LDFLAGS: current ? `${current} ${MACOS_HEADER_PAD_FLAG}` : MACOS_HEADER_PAD_FLAG };
+};
 const stepBaseEnv = () => {
   const env = { ...process.env };
   if (legacyPkgConfig && existsSync(legacyPkgConfig)) {
@@ -952,7 +961,7 @@ for (const step of manifest.build.steps) {
     );
     run(program, stepArgs, {
       cwd,
-      env: { ...stepBaseEnv(), ...stepEnv },
+      env: withMacosLinkerPadding({ ...stepBaseEnv(), ...stepEnv }),
       ...(step.timeout_secs ? { timeout: step.timeout_secs * 1000 } : {}),
     });
   } catch (error) {
