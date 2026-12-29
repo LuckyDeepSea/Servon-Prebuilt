@@ -1313,7 +1313,7 @@ name = "ionCube Loader"
 kind = "manual"
 category = "安全与加载器"
 ini = "zend_extension=ioncube_loader.so"
-notes = "闭源 Zend 扩展（不在 PECL）：请从 ionCube 官网下载与当前平台 / PHP 版本匹配的 loader，重命名为 ioncube_loader.so 放入本实例 PHP 扩展目录后点击启用；Windows 官方 PHP 为 NTS，手动扩展 DLL 需为 NTS 版本"
+notes = "闭源 Zend 扩展（不在 PECL）：请从 ionCube 官网下载与当前平台 / PHP 版本及线程模型匹配的 loader，放入本实例 PHP 扩展目录后点击启用"
 
 # ---------------------------------------------------------------- 配套工具
 [[tools]]
