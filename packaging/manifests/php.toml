@@ -35,34 +35,41 @@ name = "华为云镜像"
 base = "https://mirrors.huaweicloud.com/php"
 region = "cn"
 
-# macOS / Linux 官方仅提供源码包（默认 NTS），需要本地编译；Windows 使用官方 NTS 预编译包。
+# macOS / Linux 官方仅提供源码包（configure 默认 NTS），需要本地编译；Windows 使用官方 NTS 预编译包。
+# 所有平台的 php 产物统一声明 variant = "nts"：界面展示线程模型、发现/索引校验与预构建产物命名共用该标识。
 [platforms."macos-aarch64"]
 url = "{source}/php-{version}.tar.gz"
 sha256 = "{version_sha}"
 strip_components = 1
+variant = "nts"
 
 [platforms."macos-x86_64"]
 url = "{source}/php-{version}.tar.gz"
 sha256 = "{version_sha}"
 strip_components = 1
+variant = "nts"
 
 [platforms."linux-x86_64"]
 url = "{source}/php-{version}.tar.gz"
 sha256 = "{version_sha}"
 strip_components = 1
+variant = "nts"
 
 [platforms."linux-aarch64"]
 url = "{source}/php-{version}.tar.gz"
 sha256 = "{version_sha}"
 strip_components = 1
+variant = "nts"
 
 # Windows 官方提供 TS / NTS 两种预编译包；Servon 以 php-cgi -b 单线程 CGI/FastCGI 进程运行，
 # 固定使用 NTS 包（php-{version}-nts-Win32-vs{vs}-x64.zip），手动放入 ext/ 的扩展 DLL 也需为 NTS 版本。
+# 平台模板与产物统一通过 variant = "nts" 标识线程模型（后续扩展 TS 可新增 variant = "ts" 产物）。
 [platforms."windows-x86_64"]
 url = "https://downloads.php.net/~windows/releases/php-{version}-nts-Win32-vs{vs}-x64.zip"
 strip_components = 0
 bin = { fpm = "php-cgi.exe", cli = "php.exe" }
 skip_build = true
+variant = "nts"
 
 [platforms."windows-x86_64".env]
 PATH = "{install};$PATH"

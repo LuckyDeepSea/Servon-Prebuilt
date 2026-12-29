@@ -9,10 +9,14 @@ import {
   ED25519_PKCS8_DER_PREFIX,
   ED25519_SPKI_DER_PREFIX,
   MACHO_CPU_TYPES,
+  artifactFileName,
+  artifactIdentity,
+  artifactKey,
   githubReleaseHaystack,
   isArchiveFileName,
   isLoopbackUrl,
   isSafeHttpUrl,
+  isSafeVariant,
   isSha256Hex,
   isVersionRequirement,
   parseMachO,
@@ -69,6 +73,37 @@ assert.equal(isArchiveFileName('nginx-1.0-linux-x86_64.tar.gz'), true);
 assert.equal(isArchiveFileName('nginx-1.0-linux-x86_64.tar.xz'), true);
 assert.equal(isArchiveFileName('nginx-1.0-windows-x86_64.zip'), true);
 assert.equal(isArchiveFileName('index.json'), false);
+
+// ---- 构建变体（variant）命名与身份键 ----
+assert.equal(isSafeVariant('nts'), true);
+assert.equal(isSafeVariant('ts'), true);
+assert.equal(isSafeVariant('thread-safe_1'), true);
+assert.equal(isSafeVariant('NTS'), false);
+assert.equal(isSafeVariant('../nts'), false);
+assert.equal(isSafeVariant(''), false);
+assert.equal(
+  artifactFileName({
+    service: 'php',
+    version: '8.6.1',
+    os: 'macos',
+    arch: 'x86_64',
+    archive: 'tar.gz',
+    variant: 'nts',
+  }),
+  'php-8.6.1-nts-macos-x86_64.tar.gz',
+);
+assert.equal(
+  artifactFileName({
+    service: 'redis',
+    version: '8.12.2',
+    os: 'linux',
+    arch: 'x86_64',
+    archive: 'tar.gz',
+  }),
+  'redis-8.12.2-linux-x86_64.tar.gz',
+);
+assert.equal(artifactKey({ os: 'macos', arch: 'x86_64', variant: 'nts' }), 'macos-x86_64-nts');
+assert.equal(artifactIdentity({ os: 'macos', arch: 'x86_64', variant: 'nts' }), 'macos\0x86_64\0nts');
 assert.deepEqual(
   resolveBinRoles({ bin: { cli: 'bin/a' } }, { bin: { cli: 'bin/b' } }, { bin: { extra: 'bin/c' } }),
   { cli: 'bin/b', extra: 'bin/c' },
@@ -117,6 +152,39 @@ const index = {
   },
 };
 assert.doesNotThrow(() => validateIndexData(index, 'selftest'));
+// 同平台不同 variant（如 nts / ts 并存）应通过；同 variant 重复仍拒绝
+const variantIndex = (artifacts) => ({
+  schema: 1,
+  services: { php: [{ version: '8.6.1', artifacts }] },
+});
+assert.doesNotThrow(() =>
+  validateIndexData(
+    variantIndex([
+      { ...baseArtifact, variant: 'nts', url: 'https://example.com/php-8.6.1-nts-linux-x86_64.tar.gz' },
+      { ...baseArtifact, variant: 'ts', url: 'https://example.com/php-8.6.1-ts-linux-x86_64.tar.gz' },
+    ]),
+    'selftest',
+  ),
+);
+assert.throws(
+  () =>
+    validateIndexData(
+      variantIndex([{ ...baseArtifact, variant: 'NTS' }]),
+      'selftest',
+    ),
+  /variant/,
+);
+assert.throws(
+  () =>
+    validateIndexData(
+      variantIndex([
+        { ...baseArtifact, variant: 'nts' },
+        { ...baseArtifact, variant: 'nts' },
+      ]),
+      'selftest',
+    ),
+  /重复平台产物/,
+);
 assert.throws(
   () =>
     validateIndexData(

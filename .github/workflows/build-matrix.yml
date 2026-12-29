@@ -30,7 +30,7 @@ env:
 
 jobs:
   build:
-    name: "🏗️ ${{ inputs.eol_label }}${{ matrix.service }} ${{ matrix.version }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
+    name: "🏗️ ${{ inputs.eol_label }}${{ matrix.service }} ${{ matrix.version }}${{ matrix.variant && format(' · {0}', matrix.variant) || '' }} · ${{ matrix.target_os }}-${{ matrix.arch }}"
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.matrix) }}
@@ -54,5 +54,6 @@ jobs:
           version: ${{ matrix.version }}
           target_os: ${{ matrix.target_os }}
           arch: ${{ matrix.arch }}
+          variant: ${{ matrix.variant }}
           base_url: ${{ env.RELEASE_BASE_URL }}
           eol: ${{ inputs.eol }}

@@ -23,6 +23,26 @@ export const ARCHIVE_EXTENSIONS = Object.freeze(['.tar.gz', '.tar.xz', '.zip']);
 export const isArchiveFileName = (name) =>
   typeof name === 'string' && ARCHIVE_EXTENSIONS.some((ext) => name.endsWith(ext));
 
+/** 构建变体 token（与主仓 `manifest/model.rs::is_safe_variant` 一致）：如 `nts` / 未来 `ts`。 */
+export const isSafeVariant = (value) =>
+  typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
+
+/** 产物文件名：variant 位于版本与平台之间（如 `php-8.6.1-nts-macos-x86_64.tar.gz`）。 */
+export const artifactFileName = ({ service, version, os, arch, archive, variant }) =>
+  `${service}-${version}${variant ? `-${variant}` : ''}-${os}-${arch}.${archive}`;
+
+/** 平台 + 变体键（日志 / 已构建集合用，如 `macos-x86_64-nts`）。 */
+export const platformVariantKey = (platformKey, variant) =>
+  `${platformKey}${variant ? `-${variant}` : ''}`;
+
+/** 产物平台 + 变体键（日志 / 索引展示用，如 `macos-x86_64-nts`）。 */
+export const artifactKey = (artifact) =>
+  platformVariantKey(`${artifact.os}-${artifact.arch}`, artifact.variant);
+
+/** 产物身份键（同平台不同 variant 互不覆盖；用于索引校验 / 合并 / 校验）。 */
+export const artifactIdentity = (artifact) =>
+  `${artifact.os}\0${artifact.arch}\0${artifact.variant ?? ''}`;
+
 /**
  * GitHub Release 的匹配文本：与主仓 `manifest/discover.rs` 一致，有显式 pattern 时把
  * tag_name 与全部 asset 名称按行拼接（assets 名称也可命中版本正则）；无 pattern 时只看 tag。
@@ -1039,6 +1059,11 @@ export function validateIndexData(data, label = '索引') {
             `${label} 中 ${service} ${entry.version} 的产物字段不完整或不合法（os/arch/url/sha256）`,
           );
         }
+        if (artifact.variant !== undefined && artifact.variant !== null && !isSafeVariant(artifact.variant)) {
+          throw new Error(
+            `${label} 中 ${service} ${entry.version} 的 artifact.variant 非法：${artifact.variant}（须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符）`,
+          );
+        }
         if (artifact.skip_build !== undefined && typeof artifact.skip_build !== 'boolean') {
           throw new Error(`${label} 中 ${service} ${entry.version} 的 skip_build 必须是布尔值`);
         }
@@ -1063,7 +1088,7 @@ export function validateIndexData(data, label = '索引') {
         if (artifact.bin !== undefined && (!artifact.bin || typeof artifact.bin !== 'object' || Array.isArray(artifact.bin))) {
           throw new Error(`${label} 中 ${service} ${entry.version} 的 artifact.bin 必须是对象`);
         }
-        const platform = `${artifact.os}-${artifact.arch}`;
+        const platform = artifactKey(artifact);
         if (seenPlatforms.has(platform)) {
           throw new Error(`${label} 中 ${service} ${entry.version} 重复平台产物：${platform}`);
         }

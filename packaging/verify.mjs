@@ -30,6 +30,9 @@ import {
   MACHO_CPU_TYPES,
   PHP_PHAR_SCRIPTS,
   PHP_RUNTIME_PREFIX,
+  artifactFileName,
+  artifactIdentity,
+  artifactKey,
   compareVersionRequirement,
   isCoreSystemLib,
   isMacosSystemLib,
@@ -59,8 +62,10 @@ const CONCURRENCY = 4;
 const BASE_URL = (process.env.BASE_URL ?? '').replace(/\/$/, '');
 const failures = [];
 const notes = [];
-/** `${service}\0${version}\0${os}\0${arch}` → 已发布索引里的 artifact */
+/** `${service}\0${version}\0${os}\0${arch}\0${variant}` → 已发布索引里的 artifact */
 const publishedArtifacts = new Map();
+const artifactLookupKey = (service, version, artifact) =>
+  `${service}\0${version}\0${artifactIdentity(artifact)}`;
 /** `${service}\0${version}` → 已发布索引里的版本级元数据（vars / sha256 / exclude） */
 const publishedEntries = new Map();
 
@@ -105,7 +110,7 @@ if (BASE_URL) {
         publishedEntries.set(`${service}\0${entry.version}`, entry);
         for (const artifact of entry.artifacts ?? []) {
           publishedArtifacts.set(
-            `${service}\0${entry.version}\0${artifact.os}\0${artifact.arch}`,
+            artifactLookupKey(service, entry.version, artifact),
             artifact,
           );
         }
@@ -156,16 +161,17 @@ for (const dir of existsSync('assets') ? readdirSync('assets') : []) {
 if (BASE_URL) {
   for (const item of fresh) {
     const { service, version, artifact } = item;
-    const key = `${service}\0${version}\0${artifact.os}\0${artifact.arch}`;
+    const key = artifactLookupKey(service, version, artifact);
+    const label = artifactKey(artifact);
     const published = publishedArtifacts.get(key);
     if (!published) {
-      failures.push(`已发布索引缺少本轮产物：${service} ${version} ${artifact.os}-${artifact.arch}`);
+      failures.push(`已发布索引缺少本轮产物：${service} ${version} ${label}`);
     } else if (
       published.url !== artifact.url ||
       (published.sha256 ?? null) !== (artifact.sha256 ?? null)
     ) {
       failures.push(
-        `已发布索引与本轮产物不一致：${service} ${version} ${artifact.os}-${artifact.arch}`,
+        `已发布索引与本轮产物不一致：${service} ${version} ${label}`,
       );
     }
   }
@@ -560,8 +566,18 @@ async function checkRelocation(target, artifact, service) {
 
 /** 校验单个产物；失败信息追加到共享的 failures */
 const checkOne = async ({ service, version, artifact }) => {
-  const label = `${service} ${version} ${artifact.os}-${artifact.arch}`;
-  const target = join(work, `${service}-${version}-${artifact.os}-${artifact.arch}.tar.gz`);
+  const label = `${service} ${version} ${artifactKey(artifact)}`;
+  const target = join(
+    work,
+    artifactFileName({
+      service,
+      version,
+      os: artifact.os,
+      arch: artifact.arch,
+      archive: 'tar.gz',
+      variant: artifact.variant,
+    }),
+  );
   try {
     await execFileAsync(
       'curl',

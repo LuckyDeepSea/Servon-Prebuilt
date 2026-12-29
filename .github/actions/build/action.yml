@@ -14,6 +14,10 @@ inputs:
   arch:
     description: x64 | arm64
     required: true
+  variant:
+    description: 可选构建变体（如 nts / 未来 ts；来自清单平台模板）
+    required: false
+    default: ''
   base_url:
     description: 产物下载地址前缀
     required: true
@@ -152,9 +156,14 @@ runs:
         IN_VERSION: ${{ inputs.version }}
         IN_TARGET_OS: ${{ inputs.target_os }}
         IN_ARCH: ${{ inputs.arch }}
+        IN_VARIANT: ${{ inputs.variant }}
         IN_BASE_URL: ${{ inputs.base_url }}
         IN_PLAN_DIR: ${{ github.workspace }}/plan
       run: |
+        EXTRA_ARGS=()
+        if [ -n "$IN_VARIANT" ]; then
+          EXTRA_ARGS+=(--variant "$IN_VARIANT")
+        fi
         node build.mjs \
           --service "$IN_SERVICE" \
           --version "$IN_VERSION" \
@@ -162,11 +171,12 @@ runs:
           --arch "$IN_ARCH" \
           --out dist \
           --plan "$IN_PLAN_DIR" \
-          --base-url "$IN_BASE_URL"
+          --base-url "$IN_BASE_URL" \
+          "${EXTRA_ARGS[@]}"
 
     - name: 上传产物
       uses: ./.github/actions/artifact-upload
       with:
-        name: prebuilt-${{ inputs.service }}-${{ inputs.version }}-${{ inputs.target_os }}-${{ inputs.arch }}
+        name: prebuilt-${{ inputs.service }}-${{ inputs.version }}-${{ inputs.target_os }}-${{ inputs.arch }}${{ inputs.variant && format('-{0}', inputs.variant) || '' }}
         path: packaging/dist/*
         if-no-files-found: error

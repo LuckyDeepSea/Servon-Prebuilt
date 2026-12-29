@@ -12,7 +12,7 @@
  *   node build.mjs --service nginx --version 1.31.11 --os macos --arch aarch64 --dry-run
  *
  * 产物：
- *   <out>/<service>-<version>-<os>-<arch>.tar.gz   （所有平台统一 tar.gz）
+ *   <out>/<service>-<version>[-<variant>]-<os>-<arch>.tar.gz   （所有平台统一 tar.gz；有 variant 时插入版本后）
  *   <out>/index.json                               （Servon「自定义版本源」可直接消费）
  */
 import { createHash } from 'node:crypto';
@@ -42,12 +42,15 @@ import {
   PHP_PHAR_SCRIPTS,
   PHP_RUNTIME_PREFIX,
   ROOT,
+  artifactFileName,
+  artifactIdentity,
   compareVersions,
   conditionalValue,
   expandVars,
   hasUnresolvedPlaceholders,
   isCoreSystemLib,
   isMacosSystemLib,
+  isSafeVariant,
   parseArgs,
   parseMachO,
   placeholderNames,
@@ -85,7 +88,7 @@ if (!dryRun && !baseUrl) {
 }
 
 if (!service || !version) {
-  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux] [--arch arm64|x64] [--allow-cross-arch] [--out dist] [--base-url https://...] [--dry-run]');
+  console.error('用法：node build.mjs --service <id> --version <v> [--os darwin|linux] [--arch arm64|x64] [--variant <v>] [--allow-cross-arch] [--out dist] [--base-url https://...] [--dry-run]');
   process.exit(1);
 }
 // CLI 参数会拼进工作目录 / 产物文件名 / URL：拒绝越界与奇怪字符
@@ -456,6 +459,20 @@ if (!manifest.build?.steps?.length) {
   console.error(`清单 ${service} 没有 build.steps，无需预编译（官方已提供产物）`);
   process.exit(1);
 }
+// 构建变体：命令行 --variant 优先，否则取平台模板 variant（如 PHP 的 nts）；未声明表示默认变体
+if (platform.variant !== undefined && !isSafeVariant(platform.variant)) {
+  console.error(
+    `清单 ${service} 的 platform ${platformKey} variant 非法：${platform.variant}（须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符）`,
+  );
+  process.exit(1);
+}
+if (args.variant !== undefined && !isSafeVariant(args.variant)) {
+  console.error(
+    `非法 --variant：${args.variant}（须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符）`,
+  );
+  process.exit(1);
+}
+const variant = args.variant ?? platform.variant;
 const entry = (manifest.versions ?? []).find((item) => item.version === version);
 
 // plan.mjs 传来的完整条目：发现时抓到的模板变量（如 {series}）与源码校验和。
@@ -547,12 +564,16 @@ if (sourceUrls.length === 0) {
   throw new Error(`清单 ${service}.toml 没有可用下载源（platforms.${platformKey}.url 引用了 {source} 但未声明 [[sources]]）`);
 }
 
-console.log(`▸ ${service} ${version} · ${platformKey}`);
+console.log(`▸ ${service} ${version} · ${platformKey}${variant ? `（${variant}）` : ''}`);
 console.log(`  源（依次尝试）：${sourceUrls.join('  →  ')}`);
 
 // ---------------------------------------------------------------- 2. 下载 + 校验
 
-const work = join(outDir, '.work', `${service}-${version}-${platformKey}`);
+const work = join(
+  outDir,
+  '.work',
+  `${service}-${version}-${platformKey}${variant ? `-${variant}` : ''}`,
+);
 const src = join(work, 'src');
 const prefix = join(work, 'prefix');
 if (!dryRun) mkdirSync(work, { recursive: true });
@@ -1524,7 +1545,14 @@ if (!dryRun) {
 
 // ---------------------------------------------------------------- 5. 打包 + sha256
 
-const artifactName = `${service}-${version}-${PLATFORM.os}-${ARCH}.${PLATFORM.archive}`;
+const artifactName = artifactFileName({
+  service,
+  version,
+  os: PLATFORM.os,
+  arch: ARCH,
+  archive: PLATFORM.archive,
+  variant,
+});
 const artifactPath = join(outDir, artifactName);
 if (!dryRun) mkdirSync(outDir, { recursive: true });
 
@@ -1546,9 +1574,14 @@ if (!target) {
   target = { version, status: entry?.status ?? 'stable' };
   versions.push(target);
 }
-target.artifacts = (target.artifacts ?? []).filter(
-  (item) => !(item.os === PLATFORM.os && item.arch === ARCH),
-);
+const currentIdentity = artifactIdentity({ os: PLATFORM.os, arch: ARCH, variant });
+target.artifacts = (target.artifacts ?? []).filter((item) => {
+  if (!item || typeof item !== 'object') return true;
+  if (artifactIdentity(item) === currentIdentity) return false;
+  // 新变体产物取代同平台旧的未声明 variant 遗留产物；未来多 variant 并存时保留其它变体
+  if (variant && item.os === PLATFORM.os && item.arch === ARCH && !item.variant) return false;
+  return true;
+});
 // 预编译索引同时写入版本 vars 与源码校验和：主仓对「只在预编译索引、未进内置清单」的新版本
 // 仍需要 series/vs/version_sha 才能展开平台模板与源码编译回退
 const planVars = { ...(entry?.vars ?? {}), ...(planEntry?.vars ?? {}) };
@@ -1590,6 +1623,7 @@ if (osFamily === 'darwin' && !dryRun) {
 target.artifacts.push({
   os: PLATFORM.os,
   arch: ARCH,
+  ...(variant ? { variant } : {}),
   url: `${baseUrl.replace(/\/$/, '')}/${artifactName}`,
   sha256,
   skip_build: true,

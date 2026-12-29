@@ -12,7 +12,7 @@
  */
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isArchiveFileName, parseArgs, validateIndexData } from './common.mjs';
+import { artifactIdentity, isArchiveFileName, parseArgs, validateIndexData } from './common.mjs';
 
 const args = parseArgs();
 const assetsDir = args.assets ?? 'assets';
@@ -67,12 +67,21 @@ if (existsSync(assetsDir)) {
           continue;
         }
         const incoming = entry.artifacts ?? [];
-        const keys = new Set(incoming.map((artifact) => `${artifact.os}-${artifact.arch}`));
-        const replaced = (hit.artifacts ?? []).filter((artifact) =>
-          keys.has(`${artifact.os}-${artifact.arch}`),
-        ).length;
+        const incomingIdentities = new Set(incoming.map(artifactIdentity));
+        // 新变体产物取代同平台旧的未声明 variant 遗留产物；其它 variant 原样保留
+        const incomingVariantPlatforms = new Set(
+          incoming.filter((artifact) => artifact.variant).map((artifact) => `${artifact.os}-${artifact.arch}`),
+        );
+        const isReplaced = (artifact) => {
+          if (incomingIdentities.has(artifactIdentity(artifact))) return true;
+          return (
+            !artifact.variant &&
+            incomingVariantPlatforms.has(`${artifact.os}-${artifact.arch}`)
+          );
+        };
+        const replaced = (hit.artifacts ?? []).filter(isReplaced).length;
         hit.artifacts = [
-          ...(hit.artifacts ?? []).filter((artifact) => !keys.has(`${artifact.os}-${artifact.arch}`)),
+          ...(hit.artifacts ?? []).filter((artifact) => !isReplaced(artifact)),
           ...incoming,
         ];
         // 同版本元数据：保留历史值，但用本轮非空字段覆盖 / 合并（vars、bin、sources 等）；

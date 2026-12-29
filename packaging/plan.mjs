@@ -15,13 +15,16 @@ import { parse as parseToml } from 'smol-toml';
 import {
   PLATFORM_KEYS,
   ROOT,
+  artifactKey,
   compareVersions,
   compareVersionsDesc,
   expandVars,
   githubReleaseHaystack,
   hasUnresolvedPlaceholders,
   isSafeHttpUrl,
+  isSafeVariant,
   parseArgs,
+  platformVariantKey,
   resolveManifestDir,
   toJsRegex,
   validateBuildVariableRules,
@@ -61,6 +64,14 @@ const manifests = new Map();
 for (const file of readdirSync(MANIFEST_DIR).filter((name) => name.endsWith('.toml'))) {
   const manifest = parseToml(readFileSync(join(MANIFEST_DIR, file), 'utf8'));
   validateBuildVariableRules(manifest.build, `清单 ${file}`);
+  for (const [platformKey, platform] of Object.entries(manifest.platforms ?? {})) {
+    if (platform?.variant !== undefined && !isSafeVariant(platform.variant)) {
+      console.error(
+        `清单 ${file} 的平台 ${platformKey} variant 非法：${platform.variant}（须为小写字母开头，仅含小写字母、数字、-、_，≤32 字符）`,
+      );
+      process.exit(1);
+    }
+  }
   manifests.set(manifest.id, manifest);
 }
 // 仅构建 macOS / Linux（Windows 官方预编译或清单未声明，不排构建 job）；平台键来自 common.mjs 单一来源
@@ -395,6 +406,12 @@ if (args['self-test']) {
   if (JSON.stringify([...tagOnly.keys()]) !== JSON.stringify(['1.0.0'])) {
     throw new Error(`plan self-test 失败（无 pattern 仅匹配 tag）：${[...tagOnly.keys()].join(',')}`);
   }
+  if (
+    platformVariantKey('linux-x86_64', '') !== 'linux-x86_64' ||
+    platformVariantKey('linux-x86_64', 'nts') !== 'linux-x86_64-nts'
+  ) {
+    throw new Error('plan self-test 失败（variant 平台键）');
+  }
   console.log('plan self-test 通过');
   process.exit(0);
 }
@@ -631,7 +648,7 @@ if (existsSync(indexPath) && !forceAll) {
       if (forceBuild.has(service)) continue;
       for (const entry of versions) {
         for (const artifact of entry.artifacts ?? []) {
-          built.add(`${service}@${entry.version}@${artifact.os}-${artifact.arch}`);
+          built.add(`${service}@${entry.version}@${artifactKey(artifact)}`);
         }
       }
     }
@@ -918,8 +935,9 @@ for (const item of matrix) {
     if (excludedPlatforms.has(target.key)) continue;
     // 官方已提供预编译产物（skip_build）→ 无需构建
     if (platform.skip_build) continue;
-    // 该平台已有产物 → 只补缺失的平台，不整版重编
-    if (built.has(`${item.service}@${item.version}@${target.key}`)) continue;
+    // 该平台（含变体）已有产物 → 只补缺失的平台，不整版重编
+    const variant = platform.variant ?? '';
+    if (built.has(`${item.service}@${item.version}@${platformVariantKey(target.key, variant)}`)) continue;
     jobs.push({
       os: target.os,
       target_os: target.target_os,
@@ -927,6 +945,7 @@ for (const item of matrix) {
       service: item.service,
       version: item.version,
       track: item.track,
+      variant,
     });
   }
 }
