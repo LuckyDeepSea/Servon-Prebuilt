@@ -42,10 +42,12 @@ strip_components = 1
 # EDB 已不再提供可直接下载的 Linux 二进制包（返回 403），Linux 改为官方源码构建
 [platforms."linux-x86_64"]
 url = "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.gz"
+checksum_url = "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.gz.sha256"
 strip_components = 1
 
 [platforms."linux-aarch64"]
 url = "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.gz"
+checksum_url = "https://ftp.postgresql.org/pub/source/v{version}/postgresql-{version}.tar.gz.sha256"
 strip_components = 1
 
 [platforms."windows-x86_64"]

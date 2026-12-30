@@ -247,7 +247,7 @@ publish 之后逐个把本轮产物**下载回来**核对，确保 Servon 真能
 
 构建完成后依次做三件事，任何异常都会在日志里喊出来：
 
-1. **冒烟检查**：缺少清单声明的任何 bin 角色直接抛错（不打包 / 不写索引）；bin 存在时对每个 bin 角色依次尝试 `--version` / `-v` / `-V`，任一次启动失败、非零退出或无输出都只告警（不中断构建）；
+1. **冒烟检查**：缺少清单声明的任何 bin 角色直接抛错（不打包 / 不写索引）；bin 存在时对每个 bin 角色依次尝试 `--version` / `-V` / `-h` / `-v`（`-h` 仅当输出包含当前版本号才算成功，兼容只能 `-h` 输出版本的旧版 memcached），任一次启动失败、非零退出或无输出都只告警（不中断构建）；
 2. **重定位自检**：macOS 校验 `@rpath/` 指向的库都在 `lib/`；Linux **不设** `LD_LIBRARY_PATH` 直接跑 `ldd`，
    只认各对象自己的 rpath——这样 rpath 算错也会暴露；
    Linux 依赖收集阶段（尚未改写 rpath 时）会临时把 EOL 旧 OpenSSL/PCRE 的 `lib/` 放进 `LD_LIBRARY_PATH`，
@@ -344,7 +344,8 @@ force 只对 services 选中的范围生效；CLI 侧对应 `plan.mjs --force-bu
    见「仓库形态」）的 `platforms`（源码 URL）与 `build.steps`；
 2. **下载 + 校验**：依次尝试清单声明的**所有源**（跳过 `region = "cn"` 的国内镜像——
    GitHub runner 在境外，国内镜像既慢又可能连不上），单个源失败自动换下一个；
-   `curl` 加 30s 连接超时，避免连不上时白等数分钟。校验和也在换源循环里：
+   `curl` 加 30s 连接超时，避免连不上时白等数分钟；启用 `--retry-all-errors`
+   （覆盖 archive.apache.org 等偶发 TLS 连接重置，curl exit 35）。校验和也在换源循环里：
    镜像返回 200 但内容不对（错误页 / 不同文件）时同样换源。期望哈希优先取平台 `sha256` /
    版本级 `sha256`，否则按 `checksum_url` 抓取校验和文件（单行裸哈希或 `hash  filename`
    风格，按文件名匹配）；两者都没有时只告警；若清单显式声明了 `sha256` / `checksum_url`

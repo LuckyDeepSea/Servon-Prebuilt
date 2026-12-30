@@ -69,12 +69,17 @@ notes = "Redis 官方不提供 macOS/Linux 预编译包，Servon 会在本地编
 label = "编译"
 program = "make"
 args = ["-C", "{src}/src", "?if:jobs:-j{jobs}", "MALLOC=libc"]
+# Redis 8.4+ 的 src/Makefile all/install 会连带构建 tests/modules；macOS 上该模块 Makefile
+# 未设置 LD，默认直接用 ld 接收 LDFLAGS（含 -Wl,-headerpad_max_install_names），ld 不识别
+# -Wl, 前缀会报 unknown options。这里显式用编译器驱动链接（Linux 分支 Makefile 会自行覆盖为 gcc）
+env = { LD = "cc" }
 timeout_secs = 1800
 
 [[build.steps]]
 label = "安装"
 program = "make"
 args = ["-C", "{src}/src", "PREFIX={prefix}", "install"]
+env = { LD = "cc" }
 timeout_secs = 600
 
 [start]

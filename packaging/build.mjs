@@ -588,6 +588,7 @@ if (!dryRun) {
     const url = candidate.url;
     try {
       // --connect-timeout：连不上就快速失败换源，不要每次白等两分钟
+      // --retry-all-errors：archive.apache.org 等偶发 TLS/连接重置（curl exit 35）只有开启后才会重试
       run('curl', [
         '-fSL',
         '--connect-timeout',
@@ -595,7 +596,10 @@ if (!dryRun) {
         '--max-time',
         '1800',
         '--retry',
-        '2',
+        '3',
+        '--retry-delay',
+        '3',
+        '--retry-all-errors',
         '-o',
         tarball,
         url,
@@ -1528,11 +1532,13 @@ if (!dryRun) {
     }
     let output = '';
     let ok = false;
-    for (const flag of ['--version', '-v', '-V']) {
+    // 先试标准版本参数，再试 -h 兜底（旧版 memcached 无 --version/-V）：-h 必须输出里带当前版本号，
+    // 避免把只打印 usage 的程序误判成功；-v 放最后（对部分服务是 verbose 且会启动进程阻塞）
+    for (const flag of ['--version', '-V', '-h', '-v']) {
       const probe = spawnSync(binPath, [flag], { encoding: 'utf8', timeout: 15000, env: smokeEnv });
       const text = `${probe.stdout ?? ''}${probe.stderr ?? ''}`.trim();
       output = text || probe.error?.message || '';
-      if (!probe.error && probe.status === 0 && text) {
+      if (!probe.error && probe.status === 0 && text && (flag !== '-h' || text.includes(version))) {
         ok = true;
         break;
       }
